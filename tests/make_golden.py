@@ -747,6 +747,290 @@ def build_misc():
     return cases
 
 
+# ------------------------------------------------------------------ Die With Zero / FIRE（獨立參考實作）
+
+_FIRE_DEFAULTS = {
+    "currentAge": 30,
+    "retirementAge": 65,
+    "lifeExpectancy": 84,
+    "currentSavings": 1000000,
+    "monthlySavings": 20000,
+    "monthlyExpenses": 40000,
+    "retirementMonthlyExpenses": 40000,
+    "monthlyRetirementIncome": 0,
+    "nominalReturnRate": 0.07,
+    "inflationRate": 0.03,
+    "incomeGrowthRate": 0.03,
+    "isRetired": False,
+}
+
+_FIRE_LIFE_TABLE = {
+    16: 84, 20: 84, 25: 84, 30: 84, 35: 84, 40: 84,
+    45: 85, 50: 85, 55: 86, 60: 87, 65: 87, 70: 88,
+    75: 90, 80: 91, 85: 93, 90: 95, 95: 98,
+}
+
+
+def _ref_fire_finite(val, fallback):
+    if isinstance(val, bool) or val is None or val == "":
+        return fallback
+    try:
+        n = float(val)
+    except (TypeError, ValueError):
+        return fallback
+    return n if math.isfinite(n) else fallback
+
+
+def _ref_fire_norm(inp):
+    raw = inp if isinstance(inp, dict) else {}
+    cur_age = int(round(_ref_fire_finite(raw.get("currentAge"), _FIRE_DEFAULTS["currentAge"])))
+    ret_age = int(round(_ref_fire_finite(raw.get("retirementAge"), _FIRE_DEFAULTS["retirementAge"])))
+    life = int(round(_ref_fire_finite(raw.get("lifeExpectancy"), _FIRE_DEFAULTS["lifeExpectancy"])))
+    m_exp = max(0.0, _ref_fire_finite(raw.get("monthlyExpenses"), _FIRE_DEFAULTS["monthlyExpenses"]))
+    r_exp = (
+        max(0.0, _ref_fire_finite(raw.get("retirementMonthlyExpenses"), m_exp))
+        if raw.get("retirementMonthlyExpenses") is not None
+        else m_exp
+    )
+    infl = _ref_fire_finite(raw.get("inflationRate"), _FIRE_DEFAULTS["inflationRate"])
+    return {
+        "currentAge": cur_age,
+        "retirementAge": ret_age,
+        "lifeExpectancy": life,
+        "currentSavings": max(0.0, _ref_fire_finite(raw.get("currentSavings"), _FIRE_DEFAULTS["currentSavings"])),
+        "monthlySavings": max(0.0, _ref_fire_finite(raw.get("monthlySavings"), _FIRE_DEFAULTS["monthlySavings"])),
+        "monthlyExpenses": m_exp,
+        "retirementMonthlyExpenses": r_exp,
+        "monthlyRetirementIncome": max(0.0, _ref_fire_finite(raw.get("monthlyRetirementIncome"), 0.0)),
+        "nominalReturnRate": _ref_fire_finite(raw.get("nominalReturnRate"), _FIRE_DEFAULTS["nominalReturnRate"]),
+        "inflationRate": -0.99 if infl <= -0.99 else infl,
+        "incomeGrowthRate": _ref_fire_finite(raw.get("incomeGrowthRate"), _FIRE_DEFAULTS["incomeGrowthRate"]),
+        "isRetired": bool(raw.get("isRetired", False)),
+    }
+
+
+def ref_lookup_life_expectancy(age):
+    n = _ref_fire_finite(age, _FIRE_DEFAULTS["currentAge"])
+    keys = sorted(_FIRE_LIFE_TABLE)
+    matched = keys[0]
+    for k in keys:
+        if n >= k:
+            matched = k
+    return _FIRE_LIFE_TABLE[matched]
+
+
+def ref_simulate_fire(inp):
+    p = _ref_fire_norm(inp)
+    real_ret = (1.0 + p["nominalReturnRate"]) / (1.0 + p["inflationRate"]) - 1.0
+    real_inc = (1.0 + p["incomeGrowthRate"]) / (1.0 + p["inflationRate"]) - 1.0
+    start_age = p["currentAge"]
+    end_age = max(p["lifeExpectancy"], p["currentAge"] + 1)
+    retire_age = p["currentAge"] if p["isRetired"] else p["retirementAge"]
+    bal = p["currentSavings"]
+    m_save = p["monthlySavings"]
+    proj = [{
+        "age": start_age, "year": 0, "balance": bal,
+        "contributions": 0.0, "withdrawals": 0.0, "isRetired": p["isRetired"],
+    }]
+    for yr in range(1, end_age - start_age + 1):
+        age = start_age + yr
+        is_ret = age > retire_age
+        contrib = 0.0
+        withdraw = 0.0
+        if is_ret:
+            withdraw = max(0.0, 12.0 * p["retirementMonthlyExpenses"] - 12.0 * p["monthlyRetirementIncome"])
+        else:
+            contrib = 12.0 * m_save
+        bal = bal * (1.0 + real_ret) + contrib - withdraw
+        proj.append({
+            "age": age, "year": yr, "balance": bal,
+            "contributions": contrib, "withdrawals": withdraw, "isRetired": is_ret,
+        })
+        m_save *= 1.0 + real_inc
+    ret_pt = next((pt for pt in proj if pt["age"] == retire_age), proj[-1])
+    dep_pt = next((pt for pt in proj if pt["isRetired"] and pt["balance"] <= 0 and pt["age"] < end_age), None)
+    peak = max(pt["balance"] for pt in proj)
+    final_bal = proj[-1]["balance"]
+    funded = 0
+    for pt in proj:
+        if not pt["isRetired"]:
+            continue
+        if pt["balance"] > 0:
+            funded += 1
+        else:
+            break
+    return {
+        "projections": proj,
+        "realReturn": real_ret,
+        "retirementBalance": ret_pt["balance"],
+        "peakBalance": peak,
+        "finalBalance": final_bal,
+        "surplus": final_bal,
+        "depletionAge": dep_pt["age"] if dep_pt else None,
+        "fundedYears": funded,
+        "yearsInRetirement": max(0, end_age - retire_age),
+    }
+
+
+def ref_solve_dwz(inp):
+    base = dict(_ref_fire_norm(inp))
+    base["isRetired"] = True
+    base["monthlyRetirementIncome"] = 0.0
+    if base["retirementMonthlyExpenses"] <= 0:
+        return 0.0
+    low = 0.0
+    high = max(100000.0, 12.0 * base["retirementMonthlyExpenses"] * 50.0)
+    for _ in range(10):
+        if ref_simulate_fire({**base, "currentSavings": high})["finalBalance"] > 0:
+            break
+        high *= 2.0
+        if high > 1e12:
+            return None
+    for _ in range(60):
+        mid = (low + high) / 2.0
+        fb = ref_simulate_fire({**base, "currentSavings": mid})["finalBalance"]
+        if abs(fb) < 1000.0:
+            return mid
+        if fb > 0:
+            high = mid
+        else:
+            low = mid
+    return (low + high) / 2.0
+
+
+def ref_solve_max_spend(inp):
+    base = _ref_fire_norm(inp)
+    if ref_simulate_fire({**base, "retirementMonthlyExpenses": 0.0})["finalBalance"] <= 0:
+        return 0.0
+    low = 0.0
+    high = max(20000.0, 5.0 * base["monthlyExpenses"])
+    for _ in range(8):
+        if ref_simulate_fire({**base, "retirementMonthlyExpenses": high})["finalBalance"] <= 0:
+            break
+        high *= 2.0
+        if high > 1e8:
+            return high
+    for _ in range(60):
+        mid = (low + high) / 2.0
+        fb = ref_simulate_fire({**base, "retirementMonthlyExpenses": mid})["finalBalance"]
+        if abs(fb) < 1000.0:
+            return mid
+        if fb > 0:
+            low = mid
+        else:
+            high = mid
+    return (low + high) / 2.0
+
+
+def ref_fire_format_currency(val):
+    if val is None or isinstance(val, bool):
+        return "—"
+    try:
+        n = float(val)
+    except (TypeError, ValueError):
+        return "—"
+    if not math.isfinite(n):
+        return "—"
+    # JS Math.round 朝 +Infinity 進位（Math.floor(n + 0.5)）
+    rounded = math.floor(n + 0.5)
+    sign = "-" if rounded < 0 else ""
+    return f"{sign}${abs(rounded):,}"
+
+
+def ref_fire_compact_tick(val):
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return "—"
+    if not math.isfinite(num):
+        return "—"
+    abs_n = abs(num)
+
+    def strip0(s):
+        return s[:-2] if s.endswith(".0") else s
+
+    def js_fixed(x, dec):
+        # 對應 JS Number.prototype.toFixed（half away from zero）
+        scale = 10 ** dec
+        sgn = -1 if x < 0 else 1
+        rounded = math.floor(abs(x) * scale + 0.5) / scale * sgn
+        return f"{rounded:.{dec}f}"
+
+    if abs_n >= 1e8:
+        dec = 0 if abs_n >= 1e9 else 1
+        return "$" + strip0(js_fixed(num / 1e8, dec)) + "億"
+    if abs_n >= 1e4:
+        dec = 0 if abs_n >= 1e5 else 1
+        raw = strip0(js_fixed(num / 1e4, dec))
+        parts = raw.split(".")
+        parts[0] = f"{int(parts[0]):,}" if not parts[0].startswith("-") else "-" + f"{abs(int(parts[0])):,}"
+        return "$" + ".".join(parts) + "萬"
+    return "$" + str(math.floor(num + 0.5))
+
+
+def build_fire_dwz():
+    cases = []
+    for age in [10, 16, 29, 30, 44, 45, 55, 65, 75, 85, 95, 105]:
+        cases.append(case(f"life age={age}", "lookupLifeExpectancy", [age],
+                          lambda age=age: ref_lookup_life_expectancy(age)))
+
+    scenarios = [
+        ("預設參數（AlphaLab 對照）", {}),
+        ("自訂總資產 1500 萬提早退休", {
+            "currentAge": 42, "retirementAge": 55, "lifeExpectancy": 88,
+            "currentSavings": 15000000, "monthlySavings": 50000,
+            "monthlyExpenses": 70000, "retirementMonthlyExpenses": 70000,
+            "nominalReturnRate": 0.06, "inflationRate": 0.025, "incomeGrowthRate": 0.025,
+            "isRetired": False,
+        }),
+        ("資金提早耗盡情境", {
+            "currentAge": 50, "retirementAge": 55, "lifeExpectancy": 85,
+            "currentSavings": 500000, "monthlySavings": 10000,
+            "monthlyExpenses": 80000, "retirementMonthlyExpenses": 80000,
+            "nominalReturnRate": 0.07, "inflationRate": 0.03, "incomeGrowthRate": 0.03,
+            "isRetired": False,
+        }),
+        ("已經退休模式", {
+            "currentAge": 60, "retirementAge": 60, "lifeExpectancy": 87,
+            "currentSavings": 12000000, "monthlySavings": 0,
+            "monthlyExpenses": 60000, "retirementMonthlyExpenses": 60000,
+            "nominalReturnRate": 0.05, "inflationRate": 0.02, "incomeGrowthRate": 0.02,
+            "isRetired": True,
+        }),
+        ("零開銷邊界", {"monthlyExpenses": 0, "retirementMonthlyExpenses": 0}),
+        ("零資產已退休邊界", {"currentSavings": 0, "monthlySavings": 0, "isRetired": True}),
+    ]
+    for label, params in scenarios:
+        cases.append(case("simulate " + label, "simulateFire", [params],
+                          lambda p=params: ref_simulate_fire(p), tol=1e-9))
+        cases.append(case("dwz " + label, "solveDieWithZeroNumber", [params],
+                          lambda p=params: ref_solve_dwz(p), tol=1e-9))
+        cases.append(case("maxSpend " + label, "solveMaxMonthlySpend", [params],
+                          lambda p=params: ref_solve_max_spend(p), tol=1e-9))
+
+    for val in [0, 10780518.4, 132324.2, -50000, None, True]:
+        cases.append(case("fmtCurrency " + repr(val), "fireFormatCurrency", [val],
+                          lambda val=val: ref_fire_format_currency(val)))
+
+    for val in [0, 5000, 10000, 45000, 100000, 5000000, 125000000, 1200000000]:
+        cases.append(case("compactTick " + repr(val), "fireFormatCompactTick", [val],
+                          lambda val=val: ref_fire_compact_tick(val)))
+
+    for real_amt, yr, infl, mode in [
+        (1000000, 10, 0.03, "real"),
+        (1000000, 10, 0.03, "nominal"),
+        (5000000, 0, 0.03, "nominal"),
+    ]:
+        cases.append(case(
+            f"displayMode {mode} yr={yr}",
+            "fireAdjustForDisplayMode",
+            [real_amt, yr, infl, mode],
+            lambda a=real_amt, y=yr, i=infl, m=mode: a * ((1.0 + i) ** y) if m == "nominal" else a,
+            tol=1e-12,
+        ))
+    return cases
+
+
 BUILDERS = {
     "consensus": build_consensus,
     "prev_close": build_prev_close,
@@ -757,6 +1041,7 @@ BUILDERS = {
     "fear_greed": build_fear_greed,
     "pe_parse": build_pe_parse,
     "debt_amortize": build_debt,
+    "fire_dwz": build_fire_dwz,
     "misc": build_misc,
 }
 

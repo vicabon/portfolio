@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="referrer" content="no-referrer">
     <title>我的投資組合儀表板</title>
     <script src="https://cdn.plot.ly/plotly-2.24.1.min.js" integrity="sha384-Gway8pKU850/63uFzMGXY8ZVriVvVFlXCKwutL2ZaRHhhjzabMwZsP9O7W57v3pE" crossorigin="anonymous"></script>
@@ -15,7 +15,7 @@
         }
         * { box-sizing: border-box; }
         html { -webkit-text-size-adjust: 100%; }
-        body { font-family: var(--font-sans); line-height: 1.55; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; margin: 0; padding: 24px; background: var(--bg); color: var(--ink); }
+        body { font-family: var(--font-sans); line-height: 1.55; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; margin: 0; padding: 24px max(24px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); background: var(--bg); color: var(--ink); }
         button, input, select, textarea { font-family: inherit; }
         code { font-family: var(--font-mono); }
         .tabular-nums { font-variant-numeric: tabular-nums; }
@@ -81,8 +81,9 @@
         #refresh-btn:disabled { opacity: 0.6; cursor: not-allowed; }
         @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
         /* 分頁 */
-        .tabs { display: flex; gap: 6px; margin-bottom: 18px; border-bottom: 2px solid var(--line); }
-        .tab { padding: 10px 20px; border: none; background: none; cursor: pointer; font-size: 15px; font-weight: 600; color: var(--muted); border-bottom: 3px solid transparent; margin-bottom: -2px; }
+        .tabs { display: flex; gap: 6px; margin-bottom: 18px; border-bottom: 2px solid var(--line); overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+        .tabs::-webkit-scrollbar { display: none; }
+        .tab { padding: 10px 18px; min-height: 44px; border: none; background: none; cursor: pointer; font-size: 15px; font-weight: 600; color: var(--muted); border-bottom: 3px solid transparent; margin-bottom: -2px; white-space: nowrap; flex-shrink: 0; -webkit-tap-highlight-color: transparent; }
         .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
         .tab-panel { display: none; }
         .tab-panel.active { display: block; }
@@ -166,13 +167,13 @@
         .auth-foot { margin-top: 16px; font-size: 11.5px; color: var(--muted); line-height: 1.5; border-top: 1px solid var(--line); padding-top: 12px; }
         @media (max-width: 720px) {
             form.add { grid-template-columns: 1fr 1fr; }
-            body { padding: 12px; }
+            body { padding: 12px max(12px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
             h1 { font-size: 20px; }
             .card { padding: 14px; }
             .summary-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
             .stat { min-width: 0; padding: 12px; }
             th, td { padding: 9px 8px; font-size: 13px; }
-            .tab { padding: 9px 12px; font-size: 14px; }
+            .tab { padding: 10px 12px; font-size: 14px; }
             .ticker-picker select { min-width: 0; width: 100%; }
             .metric-box { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
             .metric { min-width: 0; padding: 10px 8px; }
@@ -182,6 +183,123 @@
             .guide-item .g-desc { width: 100%; }
             .cnn-fg-layout { grid-template-columns: 1fr; padding: 12px; gap: 12px; }
             .price-box { font-size: 17px; }
+        }
+        /* ================= FIRE 計算器（Die with Zero Calculator，整合自 dwz_beta） ================= */
+        .fire-stack { display: flex; flex-direction: column; gap: 18px; }
+        .fire-hero { margin-bottom: 2px; }
+        .fire-kicker { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: #8a7000; margin-bottom: 6px; }
+        .fire-kicker-dot { width: 7px; height: 7px; border-radius: 999px; background: #ffd700; box-shadow: 0 0 0 3px rgba(255,215,0,.22); }
+        .fire-title { margin: 0; font-size: clamp(21px, 4.5vw, 28px); line-height: 1.25; font-weight: 800; letter-spacing: -.02em; color: var(--ink); }
+        .fire-subtitle { margin: 8px 0 0; font-size: 14px; color: var(--muted); max-width: 720px; }
+        .fire-hidden { display: none !important; }
+        .fire-inputs-grid { display: grid; grid-template-columns: 1fr; gap: 24px; }
+        .fire-col { min-width: 0; }
+        .fire-col + .fire-col { border-top: 1px solid var(--line); padding-top: 22px; }
+        @media (min-width: 900px) {
+            .fire-inputs-grid { grid-template-columns: 1fr 1.15fr 1fr; gap: 0; }
+            .fire-col + .fire-col { border-top: 0; padding-top: 0; border-left: 1px solid var(--line); padding-left: 24px; }
+            .fire-col:not(:last-child) { padding-right: 24px; }
+        }
+        .fire-step-heading { display: flex; align-items: center; gap: 9px; margin: 0 0 16px; font-size: 15px; font-weight: 700; color: var(--ink); }
+        .fire-step-badge { width: 22px; height: 22px; border-radius: 999px; background: #ffd700; color: #0a0a0a; font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        .fire-field-stack { display: flex; flex-direction: column; gap: 18px; }
+        .fire-field-label { display: block; font-size: 13px; font-weight: 600; color: var(--ink); margin-bottom: 6px; }
+        .fire-segmented-group { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 10px; background: #f1f5f9; border: 1px solid var(--line); }
+        .fire-segmented-btn { min-height: 44px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 14px; font-weight: 600; cursor: pointer; transition: background .15s, color .15s, box-shadow .15s; -webkit-tap-highlight-color: transparent; }
+        .fire-segmented-btn:hover { color: var(--ink); }
+        .fire-segmented-btn[aria-checked="true"] { background: #ffd700; color: #0a0a0a; box-shadow: 0 1px 3px rgba(16,24,40,.12); font-weight: 700; }
+        .fire-slider-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+        .fire-slider-label { font-size: 14px; font-weight: 500; color: var(--ink); display: inline-flex; align-items: center; }
+        .fire-slider-input-wrap { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+        .fire-num-input { width: 72px; min-height: 36px; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line); background: #fff; color: var(--ink); text-align: right; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; outline: none; -moz-appearance: textfield; }
+        .fire-num-input::-webkit-inner-spin-button, .fire-num-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+        .fire-num-input:focus { border-color: #eab308; box-shadow: 0 0 0 3px rgba(255,215,0,.22); }
+        .fire-slider-suffix { font-size: 12px; color: var(--muted); white-space: nowrap; }
+        .fire-range { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 999px; background: #dbe2ec; outline: none; cursor: pointer; margin: 8px 0 2px; touch-action: pan-y; }
+        .fire-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 22px; height: 22px; border-radius: 999px; background: #ffd700; border: 2px solid #ffffff; box-shadow: 0 1px 5px rgba(15,23,42,.3); cursor: pointer; }
+        .fire-range::-moz-range-thumb { width: 22px; height: 22px; border-radius: 999px; background: #ffd700; border: 2px solid #ffffff; box-shadow: 0 1px 5px rgba(15,23,42,.3); cursor: pointer; }
+        .fire-tip-wrap { position: relative; display: inline-flex; align-items: center; margin-left: 6px; }
+        .fire-tip-trigger { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; border: 1px solid var(--line); background: #f1f5f9; color: var(--muted); font-size: 11px; font-weight: 700; cursor: pointer; padding: 0; -webkit-tap-highlight-color: transparent; }
+        .fire-tip-bubble { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); width: max-content; max-width: min(240px, 76vw); padding: 8px 10px; border-radius: 8px; background: #18181b; color: #ffffff; font-size: 12px; font-weight: 400; line-height: 1.5; box-shadow: 0 8px 20px rgba(0,0,0,.28); opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 40; text-align: left; }
+        .fire-tip-wrap:hover .fire-tip-bubble, .fire-tip-wrap:focus-within .fire-tip-bubble, .fire-tip-wrap.open .fire-tip-bubble { opacity: 1; }
+        .fire-currency-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+        .fire-currency-label { display: block; font-size: 14px; font-weight: 600; color: var(--ink); }
+        .fire-currency-hint { display: block; margin: 3px 0 7px; font-size: 12px; color: var(--muted); line-height: 1.45; }
+        .fire-sync-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; padding: 4px 10px; min-height: 28px; border-radius: 999px; border: 1px solid transparent; cursor: pointer; transition: filter .15s, transform .1s; -webkit-tap-highlight-color: transparent; max-width: 100%; }
+        .fire-sync-pill.synced { background: #dcfce7; color: #15803d; border-color: #bbf7d0; cursor: default; }
+        .fire-sync-pill.manual { background: #fef3c7; color: #b45309; border-color: #fde68a; }
+        .fire-sync-pill.manual:hover { filter: brightness(.96); }
+        .fire-sync-pill.manual:active { transform: scale(.98); }
+        .fire-sync-pill.waiting { background: #f1f5f9; color: var(--muted); border-color: var(--line); cursor: default; }
+        .fire-currency-box { display: flex; align-items: stretch; border-radius: 9px; border: 1px solid var(--line); background: #ffffff; overflow: hidden; transition: border-color .15s, box-shadow .15s; }
+        .fire-currency-box:focus-within { border-color: #eab308; box-shadow: 0 0 0 3px rgba(255,215,0,.22); }
+        .fire-currency-affix { display: inline-flex; align-items: center; padding: 0 12px; font-size: 14px; font-weight: 600; color: var(--muted); background: #f8fafc; user-select: none; white-space: nowrap; }
+        .fire-currency-affix.prefix { border-right: 1px solid var(--line); }
+        .fire-currency-affix.suffix { border-left: 1px solid var(--line); }
+        .fire-currency-input { flex: 1; min-width: 0; min-height: 44px; border: 0; background: transparent; color: var(--ink); padding: 10px 12px; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; outline: none; }
+        .fire-helper-note { margin: 4px 0 0; font-size: 12px; line-height: 1.65; color: var(--muted); }
+        .fire-helper-note strong { color: var(--ink); font-weight: 600; }
+        .fire-chart-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+        .fire-chart-title { margin: 0; font-size: 16px; font-weight: 700; color: var(--ink); }
+        .fire-chart-sub-row { margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+        .fire-chart-desc { margin: 0; font-size: 12.5px; color: var(--muted); }
+        .fire-mode-pills { display: inline-flex; border-radius: 999px; border: 1px solid var(--line); background: #f1f5f9; padding: 3px; }
+        .fire-mode-pill-btn { border: 0; border-radius: 999px; min-height: 32px; padding: 4px 12px; font-size: 12px; font-weight: 600; background: transparent; color: var(--muted); cursor: pointer; white-space: nowrap; transition: background .15s, color .15s; -webkit-tap-highlight-color: transparent; }
+        .fire-mode-pill-btn.active { background: #ffffff; color: var(--ink); box-shadow: 0 1px 3px rgba(16,24,40,.1); }
+        .fire-chart-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: 12px; color: var(--muted); }
+        .fire-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+        .fire-legend-swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+        .fire-swatch-networth { background: linear-gradient(180deg, #6366f1, #7c3aed); }
+        .fire-swatch-retire { background: #f59e0b; }
+        .fire-swatch-deplete { background: #ef4444; }
+        .fire-sim-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+        .fire-sim-pill { background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+        .fire-sim-label { font-size: 11px; color: var(--muted); font-weight: 600; }
+        .fire-sim-val { font-size: clamp(14px, 3.2vw, 17px); font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 3px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .fire-sim-val.ok { color: #059669; }
+        .fire-sim-val.danger { color: #dc2626; }
+        .fire-chart-wrap { width: 100%; min-height: 320px; }
+        .dwz-banner { position: relative; overflow: hidden; border-radius: 14px; border: 1px solid rgba(255,255,255,.1); background: linear-gradient(135deg, #27272a 0%, #18181b 100%); color: #ffffff; padding: 22px; box-shadow: 0 8px 24px rgba(15,23,42,.14); }
+        @media (min-width: 640px) { .dwz-banner { padding: 30px; } }
+        .dwz-glow { pointer-events: none; position: absolute; right: -40px; top: -96px; width: 288px; height: 288px; border-radius: 999px; background: radial-gradient(circle, rgba(255,215,0,.18) 0%, rgba(255,215,0,0) 70%); }
+        .dwz-banner-inner { position: relative; display: flex; flex-direction: column; gap: 20px; }
+        @media (min-width: 640px) { .dwz-banner-inner { flex-direction: row; align-items: stretch; gap: 28px; } }
+        .dwz-panel { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+        .dwz-kicker { margin: 0 0 6px; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: rgba(255,255,255,.65); }
+        .dwz-big-num { margin: 0; font-size: clamp(28px, 6vw, 38px); font-weight: 800; line-height: 1.08; letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: #ffffff; }
+        .dwz-desc { margin: 10px 0 0; font-size: 13.5px; line-height: 1.6; color: rgba(255,255,255,.68); }
+        .dwz-cta-gold { margin-top: 18px; width: 100%; min-height: 46px; border: 0; border-radius: 9px; background: #ffd700; color: #0a0a0a; font-size: 14px; font-weight: 700; cursor: pointer; box-shadow: 0 4px 12px rgba(0,0,0,.25); transition: background .15s, transform .1s; -webkit-tap-highlight-color: transparent; }
+        .dwz-cta-gold:hover { background: #e6c200; }
+        .dwz-cta-gold:active { transform: scale(.98); }
+        .dwz-cta-gold:disabled { opacity: .5; cursor: not-allowed; }
+        .dwz-cta-outline { margin-top: 18px; width: 100%; min-height: 46px; border: 1px solid rgba(255,255,255,.35); border-radius: 9px; background: transparent; color: #ffffff; font-size: 14px; font-weight: 600; cursor: pointer; transition: border-color .15s, background .15s, transform .1s; -webkit-tap-highlight-color: transparent; }
+        .dwz-cta-outline:hover { border-color: rgba(255,255,255,.7); background: rgba(255,255,255,.1); }
+        .dwz-cta-outline:active { transform: scale(.98); }
+        @media (min-width: 640px) {
+            .dwz-cta-gold, .dwz-cta-outline { margin-top: auto; }
+            .dwz-desc { margin-bottom: 18px; }
+        }
+        .dwz-or-mobile { display: flex; align-items: center; gap: 14px; font-size: 16px; font-weight: 700; color: rgba(255,255,255,.8); }
+        .dwz-or-mobile span { flex: 1; height: 1px; background: rgba(255,255,255,.2); }
+        .dwz-or-desktop { display: none; flex-direction: column; align-items: center; gap: 12px; font-size: 16px; font-weight: 700; color: rgba(255,255,255,.8); }
+        .dwz-or-desktop span { flex: 1; width: 1px; background: rgba(255,255,255,.2); }
+        @media (min-width: 640px) { .dwz-or-mobile { display: none; } .dwz-or-desktop { display: flex; } }
+        .fire-disclaimer { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
+        .fire-faq-list { display: flex; flex-direction: column; gap: 10px; }
+        .fire-faq-item { border-radius: 12px; border: 1px solid var(--line); background: var(--card); overflow: hidden; }
+        .fire-faq-item summary { list-style: none; padding: 14px 16px; min-height: 48px; font-size: 14.5px; font-weight: 600; color: var(--ink); cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 12px; -webkit-tap-highlight-color: transparent; }
+        .fire-faq-item summary::-webkit-details-marker { display: none; }
+        .fire-faq-item summary::after { content: "+"; font-size: 20px; font-weight: 400; color: var(--muted); transition: transform .2s; flex-shrink: 0; }
+        .fire-faq-item[open] summary::after { transform: rotate(45deg); color: #8a7000; }
+        .fire-faq-answer { padding: 0 16px 15px; font-size: 13.5px; line-height: 1.7; color: var(--muted); }
+        .fire-toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(20px); z-index: 95; background: #18181b; color: #ffffff; border: 1px solid rgba(255,215,0,.45); padding: 10px 18px; border-radius: 999px; font-size: 13px; font-weight: 600; box-shadow: 0 10px 28px rgba(0,0,0,.32); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; max-width: calc(100vw - 32px); text-align: center; }
+        .fire-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+        @media (max-width: 720px) {
+            .fire-num-input { font-size: 16px; width: 76px; }
+            .fire-sim-strip { grid-template-columns: 1fr; gap: 8px; }
+            .fire-sim-pill { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+            .fire-sim-val { margin-top: 0; }
+            .fire-tip-bubble { left: auto; right: -12px; transform: none; }
         }
     </style>
 </head>
@@ -214,10 +332,11 @@
         </div>
     </div>
 
-    <div class="tabs" id="tabs">
-        <button class="tab active" data-tab="portfolio">💼 投資組合</button>
-        <button class="tab" data-tab="lohas">📈 樂活五線譜</button>
-        <button class="tab" data-tab="debt">🏦 借貸負債</button>
+    <div class="tabs" id="tabs" role="tablist" aria-label="主要功能分頁">
+        <button class="tab active" type="button" role="tab" aria-selected="true" data-tab="portfolio">💼 投資組合</button>
+        <button class="tab" type="button" role="tab" aria-selected="false" data-tab="lohas">📈 樂活五線譜</button>
+        <button class="tab" type="button" role="tab" aria-selected="false" data-tab="debt">🏦 借貸負債</button>
+        <button class="tab" type="button" role="tab" aria-selected="false" data-tab="fire">🔥 FIRE 計算器</button>
     </div>
 
     <div id="tab-portfolio" class="tab-panel active">
@@ -483,7 +602,257 @@
             <div class="muted-note" style="margin-top:10px;">「實際還款金額」= 每月還款金額 × 剩餘還款期數，因每期還款含本金與利息，實際總負債會大於目前借貸剩餘金額。「年利率」依 <code>debt.json</code> 記錄基準日（asOfDate）當下的本金/月付/期數，用年金公式反推。每過一個還款日，借貸剩餘金額會自動依攤銷公式扣除當期本金部分，剩餘期數與金額依當日日期即時計算，開頁自動更新，不需按「更新報價與數據」。</div>
         </div>
     </div><!-- /tab-debt -->
+
+    <div id="tab-fire" class="tab-panel" aria-labelledby="fire-heading">
+        <div class="fire-stack">
+            <div class="fire-hero">
+                <div class="fire-kicker">
+                    <span class="fire-kicker-dot" aria-hidden="true"></span>
+                    <span>財富自由 · FIRE 計算器</span>
+                </div>
+                <h2 id="fire-heading" class="fire-title">Die with Zero Calculator ｜ 別把你的錢留到死</h2>
+                <p class="fire-subtitle">用最簡單的方式，看看你的錢能不能陪你到最後一天，以及——你可能留下了多少沒花到的錢。</p>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+                <div class="fire-inputs-grid">
+                    <!-- Column 1: 關於你 -->
+                    <div class="fire-col">
+                        <h3 class="fire-step-heading">
+                            <span class="fire-step-badge">1</span>
+                            <span>關於你</span>
+                        </h3>
+                        <div style="margin-bottom:18px;">
+                            <span class="fire-field-label">你目前的狀態</span>
+                            <div class="fire-segmented-group" role="radiogroup" aria-label="你目前的狀態">
+                                <button id="fire-status-working" type="button" role="radio" aria-checked="true" class="fire-segmented-btn">還在工作</button>
+                                <button id="fire-status-retired" type="button" role="radio" aria-checked="false" class="fire-segmented-btn">已經退休</button>
+                            </div>
+                        </div>
+                        <div class="fire-field-stack">
+                            <div>
+                                <div class="fire-slider-header">
+                                    <label for="fire-age-num" class="fire-slider-label">你現在幾歲？</label>
+                                    <div class="fire-slider-input-wrap">
+                                        <input id="fire-age-num" type="number" inputmode="numeric" min="16" max="100" step="1" value="30" class="fire-num-input tabular-nums">
+                                        <span class="fire-slider-suffix">歲</span>
+                                    </div>
+                                </div>
+                                <input id="fire-age-range" type="range" min="16" max="100" step="1" value="30" class="fire-range" aria-label="你現在幾歲滑桿">
+                            </div>
+
+                            <div id="fire-wrap-retire-age">
+                                <div class="fire-slider-header">
+                                    <label for="fire-retire-num" class="fire-slider-label">你想幾歲退休？</label>
+                                    <div class="fire-slider-input-wrap">
+                                        <input id="fire-retire-num" type="number" inputmode="numeric" min="30" max="100" step="1" value="65" class="fire-num-input tabular-nums">
+                                        <span class="fire-slider-suffix">歲</span>
+                                    </div>
+                                </div>
+                                <input id="fire-retire-range" type="range" min="30" max="100" step="1" value="65" class="fire-range" aria-label="你想幾歲退休滑桿">
+                            </div>
+
+                            <div>
+                                <div class="fire-slider-header">
+                                    <label for="fire-life-num" class="fire-slider-label">
+                                        你預計活到幾歲？
+                                        <span class="fire-tip-wrap">
+                                            <button type="button" class="fire-tip-trigger" aria-label="預期壽命說明">i</button>
+                                            <span role="tooltip" class="fire-tip-bubble">依台灣內政部簡易生命表估算，並偏向較長壽的一側做保守規劃。可依個人健康與家族病史調整。</span>
+                                        </span>
+                                    </label>
+                                    <div class="fire-slider-input-wrap">
+                                        <input id="fire-life-num" type="number" inputmode="numeric" min="50" max="110" step="1" value="84" class="fire-num-input tabular-nums">
+                                        <span class="fire-slider-suffix">歲</span>
+                                    </div>
+                                </div>
+                                <input id="fire-life-range" type="range" min="50" max="110" step="1" value="84" class="fire-range" aria-label="預計活到幾歲滑桿">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Column 2: 資產與收支 -->
+                    <div class="fire-col">
+                        <h3 class="fire-step-heading">
+                            <span class="fire-step-badge">2</span>
+                            <span>資產與收支</span>
+                        </h3>
+                        <div class="fire-field-stack">
+                            <div>
+                                <div class="fire-currency-label-row">
+                                    <label for="fire-net-worth" class="fire-currency-label">你的淨資產</label>
+                                    <button id="fire-networth-sync-pill" type="button" class="fire-sync-pill waiting" disabled>⏳ 等待總資產載入…</button>
+                                </div>
+                                <span class="fire-currency-hint">預設自動由「投資組合」總資產帶入，可直接手動修改（僅影響本機試算，不會更動持股資料）。</span>
+                                <div class="fire-currency-box">
+                                    <span class="fire-currency-affix prefix">$</span>
+                                    <input id="fire-net-worth" type="text" inputmode="numeric" value="" placeholder="0" class="fire-currency-input tabular-nums" autocomplete="off">
+                                </div>
+                            </div>
+
+                            <div id="fire-wrap-monthly-savings">
+                                <label for="fire-monthly-savings" class="fire-currency-label">每個月能存（投資）多少？</label>
+                                <span class="fire-currency-hint">平均每月投入投資或儲蓄的金額。</span>
+                                <div class="fire-currency-box">
+                                    <span class="fire-currency-affix prefix">$</span>
+                                    <input id="fire-monthly-savings" type="text" inputmode="numeric" value="" placeholder="0" class="fire-currency-input tabular-nums" autocomplete="off">
+                                    <span class="fire-currency-affix suffix">/ 月</span>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label for="fire-monthly-expenses" class="fire-currency-label">每個月開銷多少？</label>
+                                <span class="fire-currency-hint">我們假設退休後維持同樣的生活水準。</span>
+                                <div class="fire-currency-box">
+                                    <span class="fire-currency-affix prefix">$</span>
+                                    <input id="fire-monthly-expenses" type="text" inputmode="numeric" value="" placeholder="0" class="fire-currency-input tabular-nums" autocomplete="off">
+                                    <span class="fire-currency-affix suffix">/ 月</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Column 3: 進階假設 -->
+                    <div class="fire-col">
+                        <h3 class="fire-step-heading">
+                            <span class="fire-step-badge">3</span>
+                            <span>進階假設</span>
+                        </h3>
+                        <div class="fire-field-stack">
+                            <div>
+                                <div class="fire-slider-header">
+                                    <label for="fire-return-num" class="fire-slider-label">
+                                        投資報酬率
+                                        <span class="fire-tip-wrap">
+                                            <button type="button" class="fire-tip-trigger" aria-label="投資報酬率說明">i</button>
+                                            <span role="tooltip" class="fire-tip-bubble">投資組合的長期年化報酬（未扣通膨）。分散配置的股債組合，歷史上約落在 6–8%。</span>
+                                        </span>
+                                    </label>
+                                    <div class="fire-slider-input-wrap">
+                                        <input id="fire-return-num" type="number" inputmode="decimal" min="0" max="15" step="0.1" value="7" class="fire-num-input tabular-nums">
+                                        <span class="fire-slider-suffix">% / 年</span>
+                                    </div>
+                                </div>
+                                <input id="fire-return-range" type="range" min="0" max="15" step="0.1" value="7" class="fire-range" aria-label="投資報酬率滑桿">
+                            </div>
+
+                            <div>
+                                <div class="fire-slider-header">
+                                    <label for="fire-inflation-num" class="fire-slider-label">
+                                        通貨膨脹率
+                                        <span class="fire-tip-wrap">
+                                            <button type="button" class="fire-tip-trigger" aria-label="通貨膨脹率說明">i</button>
+                                            <span role="tooltip" class="fire-tip-bubble">物價每年上漲的幅度。台灣長期平均約 1–2%，美國長期約 3%。保守規劃可抓高一點。</span>
+                                        </span>
+                                    </label>
+                                    <div class="fire-slider-input-wrap">
+                                        <input id="fire-inflation-num" type="number" inputmode="decimal" min="0" max="10" step="0.1" value="3" class="fire-num-input tabular-nums">
+                                        <span class="fire-slider-suffix">% / 年</span>
+                                    </div>
+                                </div>
+                                <input id="fire-inflation-range" type="range" min="0" max="10" step="0.1" value="3" class="fire-range" aria-label="通貨膨脹率滑桿">
+                            </div>
+
+                            <p class="fire-helper-note">
+                                所有預估預設以<strong>今天的幣值</strong>呈現，所以數字反映的是你的錢實際買得到的東西。實質年化報酬率：<strong id="fire-real-return-val" class="tabular-nums">—</strong>。
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 淨值隨時間變化圖表 -->
+            <div class="card" style="margin-bottom:0;">
+                <div class="fire-chart-header">
+                    <div>
+                        <p class="fire-chart-title">你的淨值隨時間變化</p>
+                        <div class="fire-chart-sub-row">
+                            <p id="fire-chart-mode-desc" class="fire-chart-desc">以今天的幣值顯示，已調整通膨。</p>
+                            <div class="fire-mode-pills" role="group" aria-label="幣值顯示模式">
+                                <button id="fire-btn-mode-real" type="button" class="fire-mode-pill-btn active">今天幣值</button>
+                                <button id="fire-btn-mode-nominal" type="button" class="fire-mode-pill-btn">未來幣值</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="fire-chart-legend">
+                        <span class="fire-legend-item"><span class="fire-legend-swatch fire-swatch-networth"></span>淨值</span>
+                        <span id="fire-legend-retire" class="fire-legend-item"><span class="fire-legend-swatch fire-swatch-retire"></span>退休</span>
+                        <span id="fire-legend-deplete" class="fire-legend-item fire-hidden"><span class="fire-legend-swatch fire-swatch-deplete"></span>錢花光</span>
+                    </div>
+                </div>
+
+                <div class="fire-sim-strip" aria-live="polite">
+                    <div class="fire-sim-pill">
+                        <div class="fire-sim-label" id="fire-sim-retire-label">退休時預估淨值</div>
+                        <div class="fire-sim-val" id="fire-sim-retire-val">—</div>
+                    </div>
+                    <div class="fire-sim-pill">
+                        <div class="fire-sim-label" id="fire-sim-final-label">預期壽命時剩餘資產</div>
+                        <div class="fire-sim-val" id="fire-sim-final-val">—</div>
+                    </div>
+                    <div class="fire-sim-pill">
+                        <div class="fire-sim-label">資金續航評估</div>
+                        <div class="fire-sim-val" id="fire-sim-status-val">—</div>
+                    </div>
+                </div>
+
+                <div id="fire-chart" class="fire-chart-wrap" aria-label="淨值隨年齡變化曲線圖"></div>
+            </div>
+
+            <!-- Die With Zero 核心試算結果橫幅 -->
+            <section class="dwz-banner" aria-label="Die with Zero 試算核心結果">
+                <div class="dwz-glow" aria-hidden="true"></div>
+                <div class="dwz-banner-inner">
+                    <div class="dwz-panel">
+                        <p class="dwz-kicker">你的 Die with Zero 退休數字</p>
+                        <p id="fire-dwz-number-val" class="dwz-big-num tabular-nums">—</p>
+                        <p class="dwz-desc">有這樣的資產，你就可以今天退休，到 <span id="fire-dwz-life-age-1">84</span> 歲時剛好花完。</p>
+                        <button id="fire-btn-apply-dwz" type="button" class="dwz-cta-gold">套用到我的試算</button>
+                    </div>
+
+                    <div class="dwz-or-mobile" aria-hidden="true"><span></span>或<span></span></div>
+                    <div class="dwz-or-desktop" aria-hidden="true"><span></span>或<span></span></div>
+
+                    <div class="dwz-panel">
+                        <p class="dwz-kicker">以你現在的資產，每月最多可以花</p>
+                        <p id="fire-dwz-max-spend-val" class="dwz-big-num tabular-nums">—</p>
+                        <p class="dwz-desc">維持目前資產，到 <span id="fire-dwz-life-age-2">84</span> 歲時剛好花完的最高月開銷。</p>
+                        <button id="fire-btn-apply-spend" type="button" class="dwz-cta-outline">套用此開銷</button>
+                    </div>
+                </div>
+            </section>
+
+            <p class="fire-disclaimer">
+                以上預估僅供參考，依你輸入的假設逐年推估，並非投資理財建議。整合自 <code>dwz_beta</code>，靈感來自 Bill Perkins 的《Die With Zero》（中文版《別把你的錢留到死》）。
+            </p>
+
+            <!-- 常見問題 FAQ -->
+            <div class="fire-faq-list" aria-label="FIRE 計算器常見問題">
+                <details class="fire-faq-item">
+                    <summary>什麼是「Die With Zero（死前財產歸零）」？</summary>
+                    <div class="fire-faq-answer">這是 Bill Perkins 在《Die With Zero》（中文版《別把你的錢留到死》）提出的觀念：人生的目標不是留下最多的錢，而是把賺到的錢盡量轉換成體驗，理想上在離世時剛好花完。這個試算就是幫你估算「剛好歸零」需要多少錢、又能花多少。</div>
+                </details>
+                <details class="fire-faq-item">
+                    <summary>總資產是如何自動帶入的？手動修改會影響投資組合嗎？</summary>
+                    <div class="fire-faq-answer">預設會自動同步「投資組合」頁籤的台幣總資產，並隨報價刷新即時更新。只要您直接輸入或修改「你的淨資產」數值，就會自動切換為手動試算模式（不會被後續報價刷新覆蓋，也絕不會修改您的實際持股資料）；隨時點擊欄位旁的黃色標籤即可一鍵帶回最新總資產。</div>
+                </details>
+                <details class="fire-faq-item">
+                    <summary>FIRE 退休數字是怎麼算出來的？</summary>
+                    <div class="fire-faq-answer">我們假設你今天就退休、之後不再有工作收入，以目前的花費水準逐年提領，並讓資產在預期壽命那一年剛好歸零，回推今天需要的本金。計算時刻意不計入勞保或年金，讓這個數字反映純粹靠自己準備的資源；所有金額預設都換算成今天的幣值。</div>
+                </details>
+                <details class="fire-faq-item">
+                    <summary>4% 法則和 Die With Zero 試算有什麼不同？</summary>
+                    <div class="fire-faq-answer">4% 法則假設你每年只花投資組合的約 4%、本金幾乎不動，目標是「錢一輩子花不完」；Die With Zero 則允許你逐年動用本金，目標是「剛好在預期壽命花完」。在相同的支出水準下，Die With Zero 所需的退休金通常會比 4% 法則來得低。</div>
+                </details>
+                <details class="fire-faq-item">
+                    <summary>預設的報酬率、通膨與預期壽命是怎麼來的？</summary>
+                    <div class="fire-faq-answer">預設投資報酬率 7%，對應長期分散配置的全球股市；通貨膨脹預設 3%，偏保守一點（接近美國長期平均，台灣長期約 1–2%），讓退休規劃留些緩衝。預期壽命則參考台灣內政部簡易生命表並略偏保守。這些都能在「進階假設」裡自行調整。</div>
+                </details>
+            </div>
+        </div>
+    </div><!-- /tab-fire -->
 </div>
+<div id="fire-toast" class="fire-toast" role="status" aria-live="polite"></div>
 
 <!--STATIC_DATA-->
 <script src="core.js"></script>
@@ -961,6 +1330,7 @@ function renderPortfolio(data) {
     document.getElementById("total-usd-value").textContent = fmtUSD(data.totalValueUsd);
     document.getElementById("beta-value").textContent =
         data.portfolioBeta != null ? Number(data.portfolioBeta).toFixed(4) : "—";
+    if (typeof syncFirePortfolioTotal === "function") syncFirePortfolioTotal(data.totalValue);
 
     const fx = data.fx || {value: data.fxRate};
     const fxEl = document.getElementById("fx-value");
@@ -2115,11 +2485,746 @@ async function loadDebt(opts) {
     debtLoaded = true;
 }
 
+// ================= FIRE 計算器（Die with Zero Calculator，整合自 dwz_beta） =================
+const FIRE_STORAGE_KEY = "portfolio_fire_dwz_v1";
+const FIRE_MAX_CURRENCY = 1e11; // 1,000 億台幣安全上限
+let firePortfolioTotal = null;
+let fireInitialized = false;
+let fireChartDirty = true;
+let fireToastTimer = null;
+
+const fireState = {
+    isRetired: C.FIRE_DEFAULTS.isRetired,
+    currentAge: C.FIRE_DEFAULTS.currentAge,
+    retirementAge: C.FIRE_DEFAULTS.retirementAge,
+    lifeExpectancy: C.FIRE_DEFAULTS.lifeExpectancy,
+    lifeExpectancyManual: false,
+    currentSavings: C.FIRE_DEFAULTS.currentSavings,
+    syncNetWorthFromPortfolio: true,
+    monthlySavings: C.FIRE_DEFAULTS.monthlySavings,
+    monthlyExpenses: C.FIRE_DEFAULTS.monthlyExpenses,
+    nominalReturnPct: Number((C.FIRE_DEFAULTS.nominalReturnRate * 100).toFixed(1)),
+    inflationPct: Number((C.FIRE_DEFAULTS.inflationRate * 100).toFixed(1)),
+    displayMode: "real",
+};
+
+function fireClamp(val, min, max, fallback) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+}
+
+function showFireToast(msg) {
+    const el = document.getElementById("fire-toast");
+    if (!el) return;
+    el.textContent = String(msg || "");
+    el.classList.add("show");
+    if (fireToastTimer) clearTimeout(fireToastTimer);
+    fireToastTimer = setTimeout(() => el.classList.remove("show"), 3000);
+}
+
+function saveFireState() {
+    try {
+        // 隱私保護：若為自動帶入投資組合總資產模式，不將實際總資產明文寫入 localStorage（維持方案 B 加密隔離）
+        const snapshot = {
+            isRetired: Boolean(fireState.isRetired),
+            currentAge: fireState.currentAge,
+            retirementAge: fireState.retirementAge,
+            lifeExpectancy: fireState.lifeExpectancy,
+            lifeExpectancyManual: Boolean(fireState.lifeExpectancyManual),
+            syncNetWorthFromPortfolio: Boolean(fireState.syncNetWorthFromPortfolio),
+            currentSavings: fireState.syncNetWorthFromPortfolio ? null : fireState.currentSavings,
+            monthlySavings: fireState.monthlySavings,
+            monthlyExpenses: fireState.monthlyExpenses,
+            nominalReturnPct: fireState.nominalReturnPct,
+            inflationPct: fireState.inflationPct,
+            displayMode: fireState.displayMode === "nominal" ? "nominal" : "real",
+        };
+        localStorage.setItem(FIRE_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch (_e) {
+        // 隱私瀏覽模式可能禁用 storage，忽略
+    }
+}
+
+function loadFireState() {
+    try {
+        const raw = localStorage.getItem(FIRE_STORAGE_KEY);
+        if (!raw) return;
+        const p = JSON.parse(raw);
+        if (!p || typeof p !== "object" || Array.isArray(p)) return;
+        if (typeof p.isRetired === "boolean") fireState.isRetired = p.isRetired;
+        fireState.currentAge = Math.round(fireClamp(p.currentAge, 16, 100, fireState.currentAge));
+        fireState.retirementAge = Math.round(fireClamp(p.retirementAge, 30, 100, fireState.retirementAge));
+        fireState.lifeExpectancy = Math.round(fireClamp(p.lifeExpectancy, 50, 110, fireState.lifeExpectancy));
+        if (typeof p.lifeExpectancyManual === "boolean") fireState.lifeExpectancyManual = p.lifeExpectancyManual;
+        if (typeof p.syncNetWorthFromPortfolio === "boolean") {
+            fireState.syncNetWorthFromPortfolio = p.syncNetWorthFromPortfolio;
+        }
+        if (!fireState.syncNetWorthFromPortfolio && p.currentSavings != null) {
+            fireState.currentSavings = Math.round(fireClamp(p.currentSavings, 0, FIRE_MAX_CURRENCY, fireState.currentSavings));
+        }
+        fireState.monthlySavings = Math.round(fireClamp(p.monthlySavings, 0, FIRE_MAX_CURRENCY, fireState.monthlySavings));
+        fireState.monthlyExpenses = Math.round(fireClamp(p.monthlyExpenses, 0, FIRE_MAX_CURRENCY, fireState.monthlyExpenses));
+        fireState.nominalReturnPct = Number(fireClamp(p.nominalReturnPct, 0, 15, fireState.nominalReturnPct).toFixed(1));
+        fireState.inflationPct = Number(fireClamp(p.inflationPct, 0, 10, fireState.inflationPct).toFixed(1));
+        if (p.displayMode === "nominal" || p.displayMode === "real") fireState.displayMode = p.displayMode;
+    } catch (_e) {
+        // 忽略損毀的本機設定
+    }
+}
+
+function getFireSimulationInput() {
+    const curAge = fireState.currentAge;
+    return {
+        currentAge: curAge,
+        retirementAge: fireState.isRetired
+            ? fireState.retirementAge
+            : Math.max(fireState.retirementAge, curAge + 1),
+        lifeExpectancy: Math.max(fireState.lifeExpectancy, curAge + 1),
+        currentSavings: fireState.currentSavings,
+        monthlySavings: fireState.monthlySavings,
+        monthlyExpenses: fireState.monthlyExpenses,
+        retirementMonthlyExpenses: fireState.monthlyExpenses,
+        monthlyRetirementIncome: 0,
+        nominalReturnRate: fireState.nominalReturnPct / 100,
+        inflationRate: fireState.inflationPct / 100,
+        incomeGrowthRate: fireState.inflationPct / 100,
+        isRetired: fireState.isRetired,
+    };
+}
+
+function syncFireCurrencyInputDisplay(inputId, numericValue) {
+    const el = document.getElementById(inputId);
+    if (!el) return;
+    const currentDigits = Number(el.value.replace(/\D/g, "")) || 0;
+    const targetVal = Math.max(0, Math.round(numericValue || 0));
+    if (currentDigits !== targetVal || (targetVal === 0 && el.value !== "")) {
+        el.value = targetVal ? C.fireAddCommas(targetVal) : "";
+    }
+}
+
+function renderFireSyncPill() {
+    const pill = document.getElementById("fire-networth-sync-pill");
+    if (!pill) return;
+    if (firePortfolioTotal == null) {
+        if (fireState.syncNetWorthFromPortfolio) {
+            pill.className = "fire-sync-pill waiting";
+            pill.textContent = "⏳ 等待投資組合總資產載入…";
+            pill.disabled = true;
+        } else {
+            pill.className = "fire-sync-pill manual";
+            pill.textContent = "✎ 手動試算模式";
+            pill.disabled = true;
+        }
+        return;
+    }
+    const formattedTotal = C.fireFormatCurrency(firePortfolioTotal);
+    if (fireState.syncNetWorthFromPortfolio) {
+        pill.className = "fire-sync-pill synced";
+        pill.textContent = "🔗 已自動帶入總資產 (" + formattedTotal + ")";
+        pill.disabled = true;
+    } else {
+        pill.className = "fire-sync-pill manual";
+        pill.textContent = "✎ 已手動修改 · 點此帶回總資產 (" + formattedTotal + ")";
+        pill.disabled = false;
+    }
+}
+
+function syncFirePortfolioTotal(totalValue) {
+    if (totalValue == null || typeof totalValue === "boolean") return;
+    const n = Number(totalValue);
+    if (!Number.isFinite(n) || n < 0) return;
+    firePortfolioTotal = Math.round(n);
+    if (fireState.syncNetWorthFromPortfolio) {
+        fireState.currentSavings = firePortfolioTotal;
+        syncFireCurrencyInputDisplay("fire-net-worth", fireState.currentSavings);
+    }
+    renderFireSyncPill();
+    if (fireInitialized) renderFireAll();
+}
+
+function hydrateFireControlsFromState() {
+    const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = String(val); };
+    const workBtn = document.getElementById("fire-status-working");
+    const retBtn = document.getElementById("fire-status-retired");
+    if (workBtn) workBtn.setAttribute("aria-checked", String(!fireState.isRetired));
+    if (retBtn) retBtn.setAttribute("aria-checked", String(fireState.isRetired));
+
+    const wrapRet = document.getElementById("fire-wrap-retire-age");
+    const wrapSave = document.getElementById("fire-wrap-monthly-savings");
+    if (wrapRet) wrapRet.classList.toggle("fire-hidden", fireState.isRetired);
+    if (wrapSave) wrapSave.classList.toggle("fire-hidden", fireState.isRetired);
+
+    setVal("fire-age-num", fireState.currentAge);
+    setVal("fire-age-range", fireState.currentAge);
+    setVal("fire-retire-num", fireState.retirementAge);
+    setVal("fire-retire-range", fireState.retirementAge);
+    setVal("fire-life-num", fireState.lifeExpectancy);
+    setVal("fire-life-range", fireState.lifeExpectancy);
+    setVal("fire-return-num", fireState.nominalReturnPct);
+    setVal("fire-return-range", fireState.nominalReturnPct);
+    setVal("fire-inflation-num", fireState.inflationPct);
+    setVal("fire-inflation-range", fireState.inflationPct);
+
+    syncFireCurrencyInputDisplay("fire-net-worth", fireState.currentSavings);
+    syncFireCurrencyInputDisplay("fire-monthly-savings", fireState.monthlySavings);
+    syncFireCurrencyInputDisplay("fire-monthly-expenses", fireState.monthlyExpenses);
+
+    const realBtn = document.getElementById("fire-btn-mode-real");
+    const nomBtn = document.getElementById("fire-btn-mode-nominal");
+    if (realBtn) realBtn.classList.toggle("active", fireState.displayMode === "real");
+    if (nomBtn) nomBtn.classList.toggle("active", fireState.displayMode === "nominal");
+    renderFireSyncPill();
+}
+
+function buildFireYTicks(maxVal) {
+    const top = Math.max(100000, maxVal * 1.12);
+    const rawStep = top / 5;
+    const pow10 = Math.pow(10, Math.floor(Math.log10(rawStep)));
+    const norm = rawStep / pow10;
+    const niceMult = norm <= 1 ? 1 : (norm <= 2 ? 2 : (norm <= 5 ? 5 : 10));
+    const step = niceMult * pow10;
+    const tickvals = [];
+    for (let v = 0; v <= top + step * 0.25; v += step) tickvals.push(v);
+    return {
+        tickvals,
+        ticktext: tickvals.map(v => C.fireFormatCompactTick(v)),
+        rangeMax: tickvals[tickvals.length - 1],
+    };
+}
+
+function renderFireSvgFallback(container, ages, values, retireAge, depletionAge) {
+    const ns = "http://www.w3.org/2000/svg";
+    while (container.firstChild) container.removeChild(container.firstChild);
+    const W = 720, H = 310;
+    const pad = {l: 70, r: 18, t: 30, b: 36};
+    const plotW = W - pad.l - pad.r;
+    const plotH = H - pad.t - pad.b;
+    const maxVal = Math.max(...values, 100000);
+    const ticks = buildFireYTicks(maxVal);
+    const yMax = ticks.rangeMax || maxVal;
+    const xAt = idx => pad.l + (ages.length > 1 ? (idx / (ages.length - 1)) * plotW : 0);
+    const yAt = val => pad.t + plotH - (Math.max(0, val) / yMax) * plotH;
+
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.setAttribute("style", "width:100%;height:auto;display:block;");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "淨值隨年齡變化曲線圖（離線檢視）");
+
+    ticks.tickvals.forEach((tv, idx) => {
+        const y = yAt(tv);
+        const line = document.createElementNS(ns, "line");
+        line.setAttribute("x1", String(pad.l));
+        line.setAttribute("x2", String(W - pad.r));
+        line.setAttribute("y1", String(y));
+        line.setAttribute("y2", String(y));
+        line.setAttribute("stroke", "#eef0f5");
+        svg.appendChild(line);
+
+        const lbl = document.createElementNS(ns, "text");
+        lbl.setAttribute("x", String(pad.l - 8));
+        lbl.setAttribute("y", String(y + 4));
+        lbl.setAttribute("text-anchor", "end");
+        lbl.setAttribute("fill", "#6b7686");
+        lbl.setAttribute("font-size", "11");
+        lbl.textContent = ticks.ticktext[idx];
+        svg.appendChild(lbl);
+    });
+
+    if (ages.length >= 2) {
+        const pts = ages.map((_, i) => `${xAt(i).toFixed(1)},${yAt(values[i]).toFixed(1)}`);
+        const area = document.createElementNS(ns, "polygon");
+        area.setAttribute("points", `${pad.l},${pad.t + plotH} ${pts.join(" ")} ${xAt(ages.length - 1).toFixed(1)},${pad.t + plotH}`);
+        area.setAttribute("fill", "rgba(99, 102, 241, 0.14)");
+        svg.appendChild(area);
+
+        const poly = document.createElementNS(ns, "polyline");
+        poly.setAttribute("points", pts.join(" "));
+        poly.setAttribute("fill", "none");
+        poly.setAttribute("stroke", "#6366f1");
+        poly.setAttribute("stroke-width", "2.5");
+        svg.appendChild(poly);
+    }
+
+    const addMarker = (age, color, label, dashed) => {
+        if (age == null) return;
+        const idx = ages.indexOf(age);
+        if (idx < 0) return;
+        const x = xAt(idx);
+        const ln = document.createElementNS(ns, "line");
+        ln.setAttribute("x1", String(x));
+        ln.setAttribute("x2", String(x));
+        ln.setAttribute("y1", String(pad.t));
+        ln.setAttribute("y2", String(pad.t + plotH));
+        ln.setAttribute("stroke", color);
+        ln.setAttribute("stroke-width", "1.6");
+        if (dashed) ln.setAttribute("stroke-dasharray", "5,4");
+        svg.appendChild(ln);
+
+        const txt = document.createElementNS(ns, "text");
+        txt.setAttribute("x", String(Math.min(Math.max(x, pad.l + 30), W - pad.r - 30)));
+        txt.setAttribute("y", String(pad.t - 8));
+        txt.setAttribute("text-anchor", "middle");
+        txt.setAttribute("fill", color);
+        txt.setAttribute("font-size", "11");
+        txt.setAttribute("font-weight", "700");
+        txt.textContent = label + " · " + age + "歲";
+        svg.appendChild(txt);
+    };
+    addMarker(retireAge, "#f59e0b", "退休", false);
+    addMarker(depletionAge, "#ef4444", "花光", true);
+
+    const stepX = Math.max(1, Math.ceil(ages.length / 6));
+    for (let i = 0; i < ages.length; i += stepX) {
+        const lbl = document.createElementNS(ns, "text");
+        lbl.setAttribute("x", String(xAt(i)));
+        lbl.setAttribute("y", String(H - 12));
+        lbl.setAttribute("text-anchor", "middle");
+        lbl.setAttribute("fill", "#6b7686");
+        lbl.setAttribute("font-size", "11");
+        lbl.textContent = ages[i] + "歲";
+        svg.appendChild(lbl);
+    }
+    container.appendChild(svg);
+}
+
+function renderFireChart(result, input, retireMarkerAge) {
+    const chartEl = document.getElementById("fire-chart");
+    if (!chartEl) return;
+    const panel = document.getElementById("tab-fire");
+    if (panel && !panel.classList.contains("active")) {
+        fireChartDirty = true;
+        return;
+    }
+    fireChartDirty = false;
+
+    const ages = result.projections.map(pt => pt.age);
+    const values = result.projections.map(pt => Math.max(0, Math.round(
+        C.fireAdjustForDisplayMode(pt.balance, pt.year, input.inflationRate, fireState.displayMode)
+    )));
+
+    if (!plotlyReady()) {
+        renderFireSvgFallback(chartEl, ages, values, retireMarkerAge, result.depletionAge);
+        return;
+    }
+
+    const hoverLines = result.projections.map((pt, idx) => {
+        const balStr = C.fireFormatCurrency(values[idx]);
+        if (pt.isRetired && pt.withdrawals > 0) {
+            const adjW = C.fireAdjustForDisplayMode(pt.withdrawals, pt.year, input.inflationRate, fireState.displayMode);
+            return `淨值：<b>${balStr}</b><br>每年提領 ${C.fireFormatCurrency(adjW)}`;
+        }
+        if (!pt.isRetired && pt.contributions > 0) {
+            const adjC = C.fireAdjustForDisplayMode(pt.contributions, pt.year, input.inflationRate, fireState.displayMode);
+            return `淨值：<b>${balStr}</b><br>每年存入 ${C.fireFormatCurrency(adjC)}`;
+        }
+        return `淨值：<b>${balStr}</b>`;
+    });
+
+    const maxVal = Math.max(...values, 100000);
+    const yTicks = buildFireYTicks(maxVal);
+    const shapes = [];
+    const annotations = [];
+
+    if (retireMarkerAge != null && ages.indexOf(retireMarkerAge) >= 0) {
+        shapes.push({
+            type: "line", x0: retireMarkerAge, x1: retireMarkerAge, y0: 0, y1: 1,
+            xref: "x", yref: "paper",
+            line: {color: "#f59e0b", width: 1.8},
+        });
+        annotations.push({
+            x: retireMarkerAge, y: 1.02, xref: "x", yref: "paper",
+            text: `退休 · ${retireMarkerAge}歲`,
+            showarrow: false, yanchor: "bottom",
+            font: {size: 11, color: "#ffffff", family: CHART_FONT.family},
+            bgcolor: "#f59e0b", borderpad: 4,
+        });
+    }
+    if (result.depletionAge != null && ages.indexOf(result.depletionAge) >= 0) {
+        shapes.push({
+            type: "line", x0: result.depletionAge, x1: result.depletionAge, y0: 0, y1: 1,
+            xref: "x", yref: "paper",
+            line: {color: "#ef4444", width: 1.8, dash: "dash"},
+        });
+        annotations.push({
+            x: result.depletionAge, y: 1.02, xref: "x", yref: "paper",
+            text: `花光 · ${result.depletionAge}歲`,
+            showarrow: false, yanchor: "bottom",
+            font: {size: 11, color: "#ffffff", family: CHART_FONT.family},
+            bgcolor: "#ef4444", borderpad: 4,
+        });
+    }
+
+    const isNarrow = window.innerWidth <= 720;
+    const traces = [{
+        x: ages,
+        y: values,
+        customdata: hoverLines,
+        type: "scatter",
+        mode: "lines",
+        name: "淨值",
+        line: {color: "#6366f1", width: 2.5, shape: "spline", smoothing: 0.6},
+        fill: "tozeroy",
+        fillcolor: "rgba(99, 102, 241, 0.14)",
+        hovertemplate: "%{x} 歲<br>%{customdata}<extra></extra>",
+    }];
+
+    const layout = {
+        height: isNarrow ? 310 : 400,
+        margin: {l: isNarrow ? 58 : 70, r: 16, t: 36, b: 44},
+        font: CHART_FONT,
+        plot_bgcolor: "#ffffff",
+        paper_bgcolor: "#ffffff",
+        showlegend: false,
+        hovermode: "x unified",
+        hoverlabel: {bgcolor: "rgba(15, 23, 42, 0.94)", bordercolor: "rgba(15, 23, 42, 0.94)", font: {color: "#ffffff", size: 13}},
+        xaxis: {
+            title: {text: "年齡", font: {size: 12, color: "#6b7686"}},
+            gridcolor: "#f0f2f5",
+            showgrid: false,
+            linecolor: "#e3e8ef",
+            fixedrange: true,
+            ticksuffix: " 歲",
+        },
+        yaxis: {
+            gridcolor: "#eef0f5",
+            zerolinecolor: "#e3e8ef",
+            fixedrange: true,
+            range: [0, yTicks.rangeMax],
+            tickmode: "array",
+            tickvals: yTicks.tickvals,
+            ticktext: yTicks.ticktext,
+        },
+        shapes,
+        annotations,
+    };
+
+    prepareChart(chartEl);
+    Plotly.react(chartEl, traces, layout, {responsive: true, displayModeBar: false});
+}
+
+function renderFireAll() {
+    const input = getFireSimulationInput();
+    const result = C.simulateFire(input);
+    const dwzNumber = C.solveDieWithZeroNumber(input);
+    const maxMonthlySpend = C.solveMaxMonthlySpend(input);
+    const retireMarkerAge = fireState.isRetired ? null : input.retirementAge;
+
+    const realRetEl = document.getElementById("fire-real-return-val");
+    if (realRetEl) realRetEl.textContent = (result.realReturn * 100).toFixed(2) + "% / 年";
+
+    const modeDesc = document.getElementById("fire-chart-mode-desc");
+    if (modeDesc) {
+        modeDesc.textContent = fireState.displayMode === "real"
+            ? "以今天的幣值顯示，已調整通膨。"
+            : "以未來幣值顯示，各年齡的實際金額。";
+    }
+    const legRet = document.getElementById("fire-legend-retire");
+    const legDep = document.getElementById("fire-legend-deplete");
+    if (legRet) legRet.classList.toggle("fire-hidden", retireMarkerAge == null);
+    if (legDep) legDep.classList.toggle("fire-hidden", result.depletionAge == null);
+
+    // 精簡模擬摘要條
+    const retireYear = Math.max(0, (fireState.isRetired ? input.currentAge : input.retirementAge) - input.currentAge);
+    const finalYear = Math.max(1, input.lifeExpectancy - input.currentAge);
+    const dispRetireBal = C.fireAdjustForDisplayMode(result.retirementBalance, retireYear, input.inflationRate, fireState.displayMode);
+    const dispFinalBal = C.fireAdjustForDisplayMode(result.finalBalance, finalYear, input.inflationRate, fireState.displayMode);
+
+    const simRetLabel = document.getElementById("fire-sim-retire-label");
+    const simRetVal = document.getElementById("fire-sim-retire-val");
+    const simFinLabel = document.getElementById("fire-sim-final-label");
+    const simFinVal = document.getElementById("fire-sim-final-val");
+    const simStatus = document.getElementById("fire-sim-status-val");
+
+    if (simRetLabel) simRetLabel.textContent = fireState.isRetired ? "目前起始淨資產" : `${input.retirementAge} 歲退休時預估淨值`;
+    if (simRetVal) simRetVal.textContent = C.fireFormatCurrency(Math.max(0, dispRetireBal));
+    if (simFinLabel) simFinLabel.textContent = `${input.lifeExpectancy} 歲時預估結餘`;
+    if (simFinVal) {
+        simFinVal.textContent = C.fireFormatCurrency(dispFinalBal);
+        simFinVal.className = "fire-sim-val " + (result.finalBalance >= 0 ? "ok" : "danger");
+    }
+    if (simStatus) {
+        if (result.depletionAge != null) {
+            simStatus.textContent = `⚠ 預計 ${result.depletionAge} 歲花光`;
+            simStatus.className = "fire-sim-val danger";
+        } else if (result.finalBalance < 0) {
+            simStatus.textContent = `⚠ ${input.lifeExpectancy} 歲資金不足`;
+            simStatus.className = "fire-sim-val danger";
+        } else {
+            simStatus.textContent = `✓ 可支撐至 ${input.lifeExpectancy} 歲`;
+            simStatus.className = "fire-sim-val ok";
+        }
+    }
+
+    // Die With Zero 核心橫幅 KPI
+    const dwzEl = document.getElementById("fire-dwz-number-val");
+    const spendEl = document.getElementById("fire-dwz-max-spend-val");
+    const life1 = document.getElementById("fire-dwz-life-age-1");
+    const life2 = document.getElementById("fire-dwz-life-age-2");
+    const applyDwzBtn = document.getElementById("fire-btn-apply-dwz");
+    const applySpendBtn = document.getElementById("fire-btn-apply-spend");
+
+    if (dwzEl) dwzEl.textContent = dwzNumber != null ? C.fireFormatCurrency(dwzNumber) : "—";
+    if (life1) life1.textContent = String(input.lifeExpectancy);
+    if (applyDwzBtn) {
+        applyDwzBtn.disabled = dwzNumber == null;
+        applyDwzBtn.dataset.value = dwzNumber != null ? String(Math.round(dwzNumber)) : "";
+    }
+    if (spendEl) spendEl.textContent = C.fireFormatCurrency(maxMonthlySpend);
+    if (life2) life2.textContent = String(input.lifeExpectancy);
+    if (applySpendBtn) applySpendBtn.dataset.value = String(Math.round(maxMonthlySpend));
+
+    renderFireChart(result, input, retireMarkerAge);
+}
+
+function bindFireCurrencyInput(inputId, onValueChange) {
+    const el = document.getElementById(inputId);
+    if (!el) return;
+    el.addEventListener("input", () => {
+        const selStart = el.selectionStart != null ? el.selectionStart : el.value.length;
+        const digitsBeforeCursor = (el.value.slice(0, selStart).match(/\d/g) || []).length;
+        const rawDigits = el.value.replace(/\D/g, "").replace(/^0+(?=\d)/, "");
+        let parsed = rawDigits ? parseInt(rawDigits, 10) : 0;
+        if (!Number.isFinite(parsed) || parsed < 0) parsed = 0;
+        if (parsed > FIRE_MAX_CURRENCY) parsed = FIRE_MAX_CURRENCY;
+        const formatted = parsed ? C.fireAddCommas(parsed) : "";
+        el.value = formatted;
+        onValueChange(parsed);
+
+        requestAnimationFrame(() => {
+            let pos = 0, seen = 0;
+            while (pos < formatted.length && seen < digitsBeforeCursor) {
+                if (/\d/.test(formatted[pos])) seen++;
+                pos++;
+            }
+            try { el.setSelectionRange(pos, pos); } catch (_e) {}
+        });
+    });
+}
+
+function initFireCalculator() {
+    if (fireInitialized) return;
+    fireInitialized = true;
+    loadFireState();
+    if (firePortfolioTotal != null && fireState.syncNetWorthFromPortfolio) {
+        fireState.currentSavings = firePortfolioTotal;
+    }
+
+    const workBtn = document.getElementById("fire-status-working");
+    const retBtn = document.getElementById("fire-status-retired");
+    if (workBtn) {
+        workBtn.addEventListener("click", () => {
+            fireState.isRetired = false;
+            hydrateFireControlsFromState();
+            renderFireAll();
+            saveFireState();
+        });
+    }
+    if (retBtn) {
+        retBtn.addEventListener("click", () => {
+            fireState.isRetired = true;
+            hydrateFireControlsFromState();
+            renderFireAll();
+            saveFireState();
+        });
+    }
+
+    function wireSliderPair(numId, rangeId, decimals, onChange, onCommit) {
+        const numEl = document.getElementById(numId);
+        const rngEl = document.getElementById(rangeId);
+        if (!numEl || !rngEl) return;
+        const parseVal = raw => {
+            if (raw === "") return 0;
+            const n = Number(raw);
+            return Number.isFinite(n) ? Number(n.toFixed(decimals)) : 0;
+        };
+        numEl.addEventListener("input", () => {
+            const v = parseVal(numEl.value);
+            rngEl.value = String(v);
+            onChange(v);
+        });
+        numEl.addEventListener("blur", () => {
+            if (onCommit) onCommit();
+            hydrateFireControlsFromState();
+            renderFireAll();
+            saveFireState();
+        });
+        rngEl.addEventListener("input", () => {
+            const v = parseVal(rngEl.value);
+            numEl.value = String(v);
+            onChange(v);
+        });
+    }
+
+    wireSliderPair("fire-age-num", "fire-age-range", 0, v => {
+        fireState.currentAge = v;
+        if (!fireState.lifeExpectancyManual) {
+            fireState.lifeExpectancy = C.lookupLifeExpectancy(v);
+            const lfN = document.getElementById("fire-life-num");
+            const lfR = document.getElementById("fire-life-range");
+            if (lfN) lfN.value = String(fireState.lifeExpectancy);
+            if (lfR) lfR.value = String(fireState.lifeExpectancy);
+        }
+        renderFireAll();
+        saveFireState();
+    }, () => {
+        fireState.currentAge = Math.min(100, Math.max(16, Math.round(fireState.currentAge)));
+        if (fireState.retirementAge <= fireState.currentAge) {
+            fireState.retirementAge = Math.min(100, fireState.currentAge + 1);
+        }
+        if (fireState.lifeExpectancy <= fireState.currentAge) {
+            fireState.lifeExpectancy = Math.min(110, fireState.currentAge + 1);
+        }
+    });
+
+    wireSliderPair("fire-retire-num", "fire-retire-range", 0, v => {
+        fireState.retirementAge = v;
+        renderFireAll();
+        saveFireState();
+    }, () => {
+        fireState.retirementAge = Math.min(100, Math.max(fireState.currentAge + 1, Math.round(fireState.retirementAge)));
+    });
+
+    wireSliderPair("fire-life-num", "fire-life-range", 0, v => {
+        fireState.lifeExpectancyManual = true;
+        fireState.lifeExpectancy = v;
+        renderFireAll();
+        saveFireState();
+    }, () => {
+        fireState.lifeExpectancy = Math.min(110, Math.max(fireState.currentAge + 1, Math.round(fireState.lifeExpectancy)));
+    });
+
+    wireSliderPair("fire-return-num", "fire-return-range", 1, v => {
+        fireState.nominalReturnPct = v;
+        renderFireAll();
+        saveFireState();
+    }, () => {
+        fireState.nominalReturnPct = Number(fireClamp(fireState.nominalReturnPct, 0, 15, 7).toFixed(1));
+    });
+
+    wireSliderPair("fire-inflation-num", "fire-inflation-range", 1, v => {
+        fireState.inflationPct = v;
+        renderFireAll();
+        saveFireState();
+    }, () => {
+        fireState.inflationPct = Number(fireClamp(fireState.inflationPct, 0, 10, 3).toFixed(1));
+    });
+
+    // 你的淨資產（自動由投資組合總資產帶入，但允許隨時手動修改）
+    bindFireCurrencyInput("fire-net-worth", val => {
+        fireState.syncNetWorthFromPortfolio = false;
+        fireState.currentSavings = val;
+        renderFireSyncPill();
+        renderFireAll();
+        saveFireState();
+    });
+
+    // 一鍵重新帶回投資組合最新總資產
+    const syncPill = document.getElementById("fire-networth-sync-pill");
+    if (syncPill) {
+        syncPill.addEventListener("click", () => {
+            if (firePortfolioTotal == null) return;
+            fireState.syncNetWorthFromPortfolio = true;
+            fireState.currentSavings = firePortfolioTotal;
+            syncFireCurrencyInputDisplay("fire-net-worth", fireState.currentSavings);
+            renderFireSyncPill();
+            renderFireAll();
+            saveFireState();
+            showFireToast("已重新帶入投資組合總資產（" + C.fireFormatCurrency(firePortfolioTotal) + "）");
+        });
+    }
+
+    bindFireCurrencyInput("fire-monthly-savings", val => {
+        fireState.monthlySavings = val;
+        renderFireAll();
+        saveFireState();
+    });
+
+    bindFireCurrencyInput("fire-monthly-expenses", val => {
+        fireState.monthlyExpenses = val;
+        renderFireAll();
+        saveFireState();
+    });
+
+    // 幣值顯示模式（今天幣值 / 未來幣值）
+    const realBtn = document.getElementById("fire-btn-mode-real");
+    const nomBtn = document.getElementById("fire-btn-mode-nominal");
+    if (realBtn) {
+        realBtn.addEventListener("click", () => {
+            fireState.displayMode = "real";
+            hydrateFireControlsFromState();
+            renderFireAll();
+            saveFireState();
+        });
+    }
+    if (nomBtn) {
+        nomBtn.addEventListener("click", () => {
+            fireState.displayMode = "nominal";
+            hydrateFireControlsFromState();
+            renderFireAll();
+            saveFireState();
+        });
+    }
+
+    // Die With Zero CTA 按鈕
+    const applyDwzBtn = document.getElementById("fire-btn-apply-dwz");
+    if (applyDwzBtn) {
+        applyDwzBtn.addEventListener("click", () => {
+            const val = Number(applyDwzBtn.dataset.value);
+            if (!Number.isFinite(val) || val < 0) return;
+            fireState.syncNetWorthFromPortfolio = false;
+            fireState.currentSavings = val;
+            fireState.isRetired = true;
+            hydrateFireControlsFromState();
+            renderFireAll();
+            saveFireState();
+            showFireToast("已套用 Die with Zero 退休數字並切換為「已經退休」");
+        });
+    }
+
+    const applySpendBtn = document.getElementById("fire-btn-apply-spend");
+    if (applySpendBtn) {
+        applySpendBtn.addEventListener("click", () => {
+            const val = Number(applySpendBtn.dataset.value);
+            if (!Number.isFinite(val) || val < 0) return;
+            fireState.monthlyExpenses = val;
+            hydrateFireControlsFromState();
+            renderFireAll();
+            saveFireState();
+            showFireToast("已將每月開銷套用為 " + C.fireFormatCurrency(val));
+        });
+    }
+
+    // 手機觸控友善提示氣泡（iOS / Android 點擊展開與點擊空白關閉）
+    document.querySelectorAll(".fire-tip-trigger").forEach(btn => {
+        btn.addEventListener("click", e => {
+            e.stopPropagation();
+            const wrap = btn.closest(".fire-tip-wrap");
+            if (!wrap) return;
+            const wasOpen = wrap.classList.contains("open");
+            document.querySelectorAll(".fire-tip-wrap.open").forEach(w => w.classList.remove("open"));
+            if (!wasOpen) wrap.classList.add("open");
+        });
+    });
+    document.addEventListener("click", () => {
+        document.querySelectorAll(".fire-tip-wrap.open").forEach(w => w.classList.remove("open"));
+    });
+
+    hydrateFireControlsFromState();
+    renderFireAll();
+}
+
 // 分頁切換
 document.getElementById("tabs").addEventListener("click", e => {
-    if (!e.target.classList.contains("tab")) return;
-    const target = e.target.dataset.tab;
-    document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t === e.target));
+    const tabBtn = e.target.closest("button.tab");
+    if (!tabBtn) return;
+    const target = tabBtn.dataset.tab;
+    document.querySelectorAll(".tab").forEach(t => {
+        const isActive = t === tabBtn;
+        t.classList.toggle("active", isActive);
+        t.setAttribute("aria-selected", String(isActive));
+    });
     document.querySelectorAll(".tab-panel").forEach(p =>
         p.classList.toggle("active", p.id === "tab-" + target));
     if (target === "lohas") {
@@ -2130,6 +3235,13 @@ document.getElementById("tabs").addEventListener("click", e => {
         });
     } else if (target === "debt") {
         loadDebt();
+    } else if (target === "fire") {
+        initFireCalculator();
+        renderFireAll();
+        requestAnimationFrame(() => {
+            const c = document.getElementById("fire-chart");
+            if (c && c.data && plotlyReady()) Plotly.Plots.resize(c);
+        });
     }
 });
 
@@ -2262,6 +3374,7 @@ function bootApp() {
         document.addEventListener("visibilitychange", pollPortfolio);
     }
     updateStampText();
+    initFireCalculator();
     refreshAll();
 }
 

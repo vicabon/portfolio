@@ -872,6 +872,238 @@
         return {principalToday: Math.round(principal), remainingToday, monthlyRate, elapsed};
     }
 
+    // ------------------------------------------------------------------ Die With Zero / FIRE 計算器
+
+    const FIRE_DEFAULTS = Object.freeze({
+        currentAge: 30,
+        retirementAge: 65,
+        lifeExpectancy: 84,
+        currentSavings: 1000000,
+        monthlySavings: 20000,
+        monthlyExpenses: 40000,
+        retirementMonthlyExpenses: 40000,
+        monthlyRetirementIncome: 0,
+        nominalReturnRate: 0.07,
+        inflationRate: 0.03,
+        incomeGrowthRate: 0.03,
+        isRetired: false,
+    });
+
+    // 台灣內政部簡易生命表保守對照（與 dwz_beta / AlphaLab 相同）
+    const FIRE_LIFE_EXPECTANCY_TABLE = Object.freeze({
+        16: 84, 20: 84, 25: 84, 30: 84, 35: 84, 40: 84,
+        45: 85, 50: 85, 55: 86, 60: 87, 65: 87, 70: 88,
+        75: 90, 80: 91, 85: 93, 90: 95, 95: 98,
+    });
+
+    const _FIRE_LIFE_KEYS = Object.keys(FIRE_LIFE_EXPECTANCY_TABLE).map(Number).sort((a, b) => a - b);
+
+    function _fireFinite(value, fallback) {
+        if (typeof value === "boolean" || value === null || value === undefined || value === "") return fallback;
+        const n = Number(value);
+        return Number.isFinite(n) ? n : fallback;
+    }
+
+    function _normalizeFireInput(input) {
+        const raw = (input && typeof input === "object") ? input : {};
+        const currentAge = Math.round(_fireFinite(raw.currentAge, FIRE_DEFAULTS.currentAge));
+        const retirementAge = Math.round(_fireFinite(raw.retirementAge, FIRE_DEFAULTS.retirementAge));
+        const lifeExpectancy = Math.round(_fireFinite(raw.lifeExpectancy, FIRE_DEFAULTS.lifeExpectancy));
+        const monthlyExpenses = Math.max(0, _fireFinite(raw.monthlyExpenses, FIRE_DEFAULTS.monthlyExpenses));
+        const retirementMonthlyExpenses = raw.retirementMonthlyExpenses != null
+            ? Math.max(0, _fireFinite(raw.retirementMonthlyExpenses, monthlyExpenses))
+            : monthlyExpenses;
+        const inflationRate = _fireFinite(raw.inflationRate, FIRE_DEFAULTS.inflationRate);
+        return {
+            currentAge,
+            retirementAge,
+            lifeExpectancy,
+            currentSavings: Math.max(0, _fireFinite(raw.currentSavings, FIRE_DEFAULTS.currentSavings)),
+            monthlySavings: Math.max(0, _fireFinite(raw.monthlySavings, FIRE_DEFAULTS.monthlySavings)),
+            monthlyExpenses,
+            retirementMonthlyExpenses,
+            monthlyRetirementIncome: Math.max(0, _fireFinite(raw.monthlyRetirementIncome, FIRE_DEFAULTS.monthlyRetirementIncome)),
+            nominalReturnRate: _fireFinite(raw.nominalReturnRate, FIRE_DEFAULTS.nominalReturnRate),
+            inflationRate: inflationRate <= -0.99 ? -0.99 : inflationRate,
+            incomeGrowthRate: _fireFinite(raw.incomeGrowthRate, FIRE_DEFAULTS.incomeGrowthRate),
+            isRetired: Boolean(raw.isRetired),
+        };
+    }
+
+    /** 依目前年齡查詢內政部簡易生命表（偏保守長壽端）。 */
+    function lookupLifeExpectancy(age) {
+        const n = _fireFinite(age, FIRE_DEFAULTS.currentAge);
+        let matched = _FIRE_LIFE_KEYS[0];
+        for (const k of _FIRE_LIFE_KEYS) {
+            if (n >= k) matched = k;
+        }
+        return FIRE_LIFE_EXPECTANCY_TABLE[matched];
+    }
+
+    /**
+     * Die With Zero 逐年淨值模擬（與 dwz_beta/js/fire-engine.js 及 AlphaLab 數學完全一致）。
+     * 所有 balance / contributions / withdrawals 皆以「今天幣值（實質購買力）」計算。
+     */
+    function simulateFire(input) {
+        const p = _normalizeFireInput(input);
+        const realReturn = (1 + p.nominalReturnRate) / (1 + p.inflationRate) - 1;
+        const realIncomeGrowth = (1 + p.incomeGrowthRate) / (1 + p.inflationRate) - 1;
+
+        const startAge = p.currentAge;
+        const endAge = Math.max(p.lifeExpectancy, p.currentAge + 1);
+        const retireAge = p.isRetired ? p.currentAge : p.retirementAge;
+
+        let balance = p.currentSavings;
+        let monthlySave = p.monthlySavings;
+
+        const projections = [{
+            age: startAge,
+            year: 0,
+            balance,
+            contributions: 0,
+            withdrawals: 0,
+            isRetired: p.isRetired,
+        }];
+
+        for (let yr = 1; yr <= endAge - startAge; yr++) {
+            const age = startAge + yr;
+            const isRet = age > retireAge;
+            let contributions = 0;
+            let withdrawals = 0;
+            if (isRet) {
+                withdrawals = Math.max(0, 12 * p.retirementMonthlyExpenses - 12 * p.monthlyRetirementIncome);
+            } else {
+                contributions = 12 * monthlySave;
+            }
+            balance = balance * (1 + realReturn) + contributions - withdrawals;
+            projections.push({
+                age,
+                year: yr,
+                balance,
+                contributions,
+                withdrawals,
+                isRetired: isRet,
+            });
+            monthlySave *= 1 + realIncomeGrowth;
+        }
+
+        const retirePoint = projections.find(pt => pt.age === retireAge) || projections[projections.length - 1];
+        const depletionPoint = projections.find(pt => pt.isRetired && pt.balance <= 0 && pt.age < endAge);
+        let peakBalance = projections[0].balance;
+        for (let i = 1; i < projections.length; i++) {
+            if (projections[i].balance > peakBalance) peakBalance = projections[i].balance;
+        }
+        const finalBalance = projections[projections.length - 1].balance;
+
+        let fundedYears = 0;
+        for (const pt of projections) {
+            if (!pt.isRetired) continue;
+            if (pt.balance > 0) fundedYears++;
+            else break;
+        }
+
+        return {
+            projections,
+            realReturn,
+            retirementBalance: retirePoint.balance,
+            peakBalance,
+            finalBalance,
+            surplus: finalBalance,
+            depletionAge: depletionPoint ? depletionPoint.age : null,
+            fundedYears,
+            yearsInRetirement: Math.max(0, endAge - retireAge),
+        };
+    }
+
+    /** 求解「你的 Die with Zero 退休數字」：今天退休、於預期壽命剛好歸零所需的起始本金。 */
+    function solveDieWithZeroNumber(input, opts) {
+        const options = opts || {};
+        const tolerance = options.tolerance != null ? options.tolerance : 1000;
+        const maxIter = options.maxIter != null ? options.maxIter : 60;
+        const base = Object.assign(_normalizeFireInput(input), {
+            isRetired: true,
+            monthlyRetirementIncome: 0,
+        });
+        if (base.retirementMonthlyExpenses <= 0) return 0;
+
+        let low = 0;
+        let high = Math.max(100000, 12 * base.retirementMonthlyExpenses * 50);
+
+        for (let i = 0; i < 10; i++) {
+            if (simulateFire(Object.assign({}, base, {currentSavings: high})).finalBalance > 0) break;
+            high *= 2;
+            if (high > 1e12) return null;
+        }
+
+        for (let i = 0; i < maxIter; i++) {
+            const mid = (low + high) / 2;
+            const res = simulateFire(Object.assign({}, base, {currentSavings: mid}));
+            if (Math.abs(res.finalBalance) < tolerance) return mid;
+            if (res.finalBalance > 0) high = mid;
+            else low = mid;
+        }
+        return (low + high) / 2;
+    }
+
+    /** 求解「以目前資產每月最多可花」：維持目前資產與存錢計畫，於預期壽命剛好歸零之最高退休月開銷。 */
+    function solveMaxMonthlySpend(input, opts) {
+        const options = opts || {};
+        const tolerance = options.tolerance != null ? options.tolerance : 1000;
+        const maxIter = options.maxIter != null ? options.maxIter : 60;
+        const base = _normalizeFireInput(input);
+        if (simulateFire(Object.assign({}, base, {retirementMonthlyExpenses: 0})).finalBalance <= 0) return 0;
+
+        let low = 0;
+        let high = Math.max(20000, 5 * base.monthlyExpenses);
+
+        for (let i = 0; i < 8; i++) {
+            if (simulateFire(Object.assign({}, base, {retirementMonthlyExpenses: high})).finalBalance <= 0) break;
+            high *= 2;
+            if (high > 1e8) return high;
+        }
+
+        for (let i = 0; i < maxIter; i++) {
+            const mid = (low + high) / 2;
+            const res = simulateFire(Object.assign({}, base, {retirementMonthlyExpenses: mid}));
+            if (Math.abs(res.finalBalance) < tolerance) return mid;
+            if (res.finalBalance > 0) low = mid;
+            else high = mid;
+        }
+        return (low + high) / 2;
+    }
+
+    function fireAddCommas(val) {
+        return String(val).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    }
+
+    function fireFormatCurrency(val) {
+        if (val == null || typeof val === "boolean" || !Number.isFinite(Number(val))) return "—";
+        const rounded = Math.round(Number(val));
+        const sign = rounded < 0 ? "-" : "";
+        return sign + "$" + fireAddCommas(Math.abs(rounded));
+    }
+
+    function fireFormatCompactTick(val) {
+        const num = Number(val);
+        if (!Number.isFinite(num)) return "—";
+        const abs = Math.abs(num);
+        const strip = s => s.replace(/\.0$/, "");
+        if (abs >= 1e8) {
+            return "$" + strip((num / 1e8).toFixed(abs >= 1e9 ? 0 : 1)) + "億";
+        }
+        if (abs >= 1e4) {
+            return "$" + fireAddCommas(strip((num / 1e4).toFixed(abs >= 1e5 ? 0 : 1))) + "萬";
+        }
+        return "$" + Math.round(num);
+    }
+
+    function fireAdjustForDisplayMode(realAmount, year, inflationRate, displayMode) {
+        if (displayMode === "nominal") {
+            return realAmount * Math.pow(1 + inflationRate, year);
+        }
+        return realAmount;
+    }
+
     return {
         // 文字 / 數值
         esc, toFloat, toPositive, toInt, isValidPrice, isValidTs, round, compensatedSum,
@@ -890,5 +1122,9 @@
         parseFearGreed, pePlausible, englishDate, parseDollarLiquidityOverview, parseDollarLiquidityDetail,
         // 借貸
         paymentDate, countRemainingPayments, solveMonthlyRate, amortizeToToday,
+        // Die With Zero / FIRE 計算器
+        FIRE_DEFAULTS, FIRE_LIFE_EXPECTANCY_TABLE,
+        lookupLifeExpectancy, simulateFire, solveDieWithZeroNumber, solveMaxMonthlySpend,
+        fireAddCommas, fireFormatCurrency, fireFormatCompactTick, fireAdjustForDisplayMode,
     };
 });
