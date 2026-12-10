@@ -1368,12 +1368,12 @@ def _fetch_quotes(tickers):
         fx = safe_result(f_fx, None, "fx") if f_fx else None
         webull = safe_result(f_webull, {}, "webull") if f_webull else {}
         cnbc = safe_result(f_cnbc, {}, "cnbc") if f_cnbc else {}
-        yahoo = safe_result(f_yahoo_v7, {}, "yahoo-v7") if f_yahoo_v7 else {}
+        yahoo = dict(safe_result(f_yahoo_v7, {}, "yahoo-v7") or {})
         for t, fut in f_yahoo_tw.items():
             yahoo[t] = safe_result(fut, {}, "yahoo " + t)
 
-        # Yahoo v7 缺少的美股標的，自動退回 Yahoo v8（含盤前盤後）逐檔補抓
-        us_missing_yahoo = [t for t in us if t not in yahoo]
+        # Yahoo v7 缺少（或無有效價格）的美股標的，自動退回 Yahoo v8（含盤前盤後）逐檔補抓
+        us_missing_yahoo = [t for t in us if not (yahoo.get(t) or {}).get("price")]
         if us_missing_yahoo:
             f_yahoo_us_fb = {t: pool.submit(_yahoo_quote_detail, t) for t in us_missing_yahoo}
             for t, fut in f_yahoo_us_fb.items():
