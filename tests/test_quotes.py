@@ -10,8 +10,11 @@ pytestmark = pytest.mark.usefixtures("fixed_config")
 NOW = utc(2026, 11, 20, 5, 30)
 
 
-def q(price, as_of=NOW, prev=None, name=None):
-    return {"price": price, "prevClose": prev, "asOf": as_of, "name": name}
+def q(price, as_of=NOW, prev=None, name=None, session=None):
+    out = {"price": price, "prevClose": prev, "asOf": as_of, "name": name}
+    if session is not None:
+        out["session"] = session
+    return out
 
 
 def resolve(quotes, priority=pdata.TW_PRIORITY):
@@ -76,11 +79,14 @@ def test_nothing_at_all_returns_none():
 
 @pytest.fixture
 def sources(monkeypatch):
-    """可調整的假來源；calls 記錄 Yahoo 被查了哪些代號。"""
+    """可調整的假來源；calls 記錄 Yahoo v8 被查了哪些代號。"""
     state = {
         "twse": {"9901.TW": q(100.0, name="假股")},
         "cnyes": {"9901.TW": q(100.5), "FAKE": q(10.0)},
         "yahoo": {"9901.TW": q(101.0), "FAKE": q(10.1, name="Fake Corp")},
+        "yahoo_v7": {},
+        "webull": {},
+        "cnbc": {},
         "fx": {"value": 30.0, "source": "yahoo", "asOf": NOW, "isFallback": False},
         "calls": [],
     }
@@ -102,6 +108,9 @@ def sources(monkeypatch):
 
     monkeypatch.setattr(pdata, "_twse_quotes", lambda tickers: maybe_raise("twse")())
     monkeypatch.setattr(pdata, "_cnyes_quotes", lambda tickers: maybe_raise("cnyes")())
+    monkeypatch.setattr(pdata, "_yahoo_v7_quotes", lambda tickers: maybe_raise("yahoo_v7")())
+    monkeypatch.setattr(pdata, "_webull_quotes", lambda tickers: maybe_raise("webull")())
+    monkeypatch.setattr(pdata, "_cnbc_quotes", lambda tickers: maybe_raise("cnbc")())
     monkeypatch.setattr(pdata, "_yahoo_quote_detail", yahoo)
     monkeypatch.setattr(pdata, "get_usd_twd_rate_info", maybe_raise("fx"))
     return state
@@ -153,3 +162,22 @@ def test_get_quote_for_cash_and_unknown(sources):
     sources["yahoo"], sources["cnyes"] = {}, {}
     out = pdata.get_quote("NOPE")
     assert out["price"] is None and out["stale"] is False and out["conflict"] is False
+
+
+def test_us_extended_hours_ignores_older_regular_cnyes(sources):
+    """盤前/盤後/夜盤時，不應拿停在舊收盤價的鉅亨網與延伸時段即時源比對而誤標 conflict。"""
+    sources["cnyes"] = {"FAKE": q(100.0, as_of=NOW - 1800)}
+    sources["webull"] = {"FAKE": q(94.2, as_of=NOW, prev=100.0, name="Fake ETF", session="pre")}
+    sources["yahoo_v7"] = {"FAKE": q(94.1, as_of=NOW - 3, prev=100.0, name="Fake ETF", session="pre")}
+    sources["cnbc"] = {"FAKE": q(94.0, as_of=NOW - 5, prev=100.0, name="Fake ETF", session="pre")}
+    out = pdata.get_quote("FAKE")
+    assert (out["priceUsd"], out["source"], out["conflict"], out["session"]) == (94.1, "yahoo", False, "pre")
+    assert sources["calls"] == []  # Yahoo v7 已有結果，不必退回逐檔 v8
+
+
+def test_us_overnight_uses_webull_without_conflict(sources):
+    sources["cnyes"] = {"FAKE": q(100.0, as_of=NOW - 3600)}
+    sources["yahoo_v7"] = {"FAKE": q(100.0, as_of=NOW - 3600, session="regular")}
+    sources["webull"] = {"FAKE": q(103.5, as_of=NOW, prev=100.0, name="Fake Night", session="overnight")}
+    out = pdata.get_quote("FAKE")
+    assert (out["priceUsd"], out["source"], out["conflict"], out["session"]) == (103.5, "webull", False, "overnight")

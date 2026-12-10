@@ -23,6 +23,8 @@
     const TS_MIN = 946684800;
     const TS_MAX = 4102444800;
     const MAX_PAYMENTS = 1200; // 還款期數上限（100 年），資料異常時避免無窮迴圈
+    const EXTENDED_SESSIONS = {pre: true, post: true, overnight: true};
+    const ISO_TS_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})$/;
 
     function hasOwn(obj, key) {
         return obj !== null && obj !== undefined && Object.prototype.hasOwnProperty.call(obj, key);
@@ -107,6 +109,30 @@
 
     function isValidTs(value) {
         return typeof value === "number" && value >= TS_MIN && value <= TS_MAX;
+    }
+
+    /** 對應 _parse_iso_ts：解析帶時區的 ISO 8601 時間字串（支援 Z、+0000、-0500、+08:00）→ epoch 秒或 null。 */
+    function parseIsoTs(value) {
+        if (typeof value !== "string") return null;
+        const m = ISO_TS_RE.exec(value.trim());
+        if (!m) return null;
+        const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+        const hh = Number(m[4]), mi = Number(m[5]), ss = Number(m[6]);
+        if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mi > 59 || ss > 59) return null;
+        const cal = new Date(Date.UTC(y, mo - 1, d));
+        if (cal.getUTCFullYear() !== y || cal.getUTCMonth() !== mo - 1 || cal.getUTCDate() !== d) return null;
+        let tz = m[7];
+        let offsetSec = 0;
+        if (tz !== "Z") {
+            const sign = tz[0] === "-" ? -1 : 1;
+            const digits = tz.slice(1).replace(":", "");
+            const oh = Number(digits.slice(0, 2));
+            const om = Number(digits.slice(2, 4));
+            if (oh > 23 || om > 59) return null;
+            offsetSec = sign * (oh * 3600 + om * 60);
+        }
+        const sec = Math.trunc(Date.UTC(y, mo - 1, d, hh, mi, ss) / 1000) - offsetSec;
+        return isValidTs(sec) ? sec : null;
     }
 
     /**
@@ -341,12 +367,59 @@
         return toPositive(meta.chartPreviousClose);
     }
 
-    /** 對應 yahoo_quote_from_chart → {price, prevClose, asOf, name}。 */
+    function inferYahooChartSession(meta, ts) {
+        const periods = isPlainObject(meta) && isPlainObject(meta.currentTradingPeriod)
+            ? meta.currentTradingPeriod : null;
+        if (!periods || !isValidTs(ts)) return "post";
+        const keys = ["pre", "regular", "post"];
+        for (let i = 0; i < keys.length; i++) {
+            const block = periods[keys[i]];
+            if (!isPlainObject(block)) continue;
+            const start = toInt(block.start);
+            const end = toInt(block.end);
+            if (start !== null && end !== null && start < end && ts >= start && ts <= end) return keys[i];
+        }
+        return "overnight";
+    }
+
+    function lastValidBar(result) {
+        const stamps = (result && result.timestamp) || [];
+        const closes = chartCloses(result);
+        const n = Math.min(stamps.length || 0, closes.length || 0);
+        for (let i = n - 1; i >= 0; i--) {
+            const val = toPositive(closes[i]);
+            const tInt = toInt(stamps[i]);
+            if (val !== null && isValidTs(tInt)) return [tInt, val];
+        }
+        return [null, null];
+    }
+
+    /** 對應 yahoo_quote_from_chart → {price, prevClose, asOf, name, session?}。 */
     function yahooQuoteFromChart(result) {
         if (!result) return {price: null, prevClose: null, asOf: null, name: null};
         const meta = result.meta || {};
-        let price = toPositive(meta.regularMarketPrice);
-        let asOf = toInt(meta.regularMarketTime);
+        const regPrice = toPositive(meta.regularMarketPrice);
+        const regTime = toInt(meta.regularMarketTime);
+        const name = meta.shortName || meta.longName || null;
+
+        if (meta.hasPrePostMarketData && isValidTs(regTime)) {
+            const [lastTs, lastClose] = lastValidBar(result);
+            if (lastTs !== null && lastTs > regTime) {
+                const extPrice = toPositive(meta.fulldayPrice) || lastClose;
+                const session = inferYahooChartSession(meta, lastTs);
+                const prev = session !== "regular" ? regPrice : null;
+                return {
+                    price: extPrice,
+                    prevClose: prev || prevCloseFromChart(result),
+                    asOf: lastTs,
+                    name,
+                    session,
+                };
+            }
+        }
+
+        let price = regPrice;
+        let asOf = regTime;
         if (price === null) {
             const bars = dailyBars(result);
             if (bars.length) {
@@ -358,8 +431,63 @@
             price,
             prevClose: prevCloseFromChart(result),
             asOf,
-            name: meta.shortName || meta.longName || null,
+            name,
         };
+    }
+
+    /** 對應 parse_yahoo_v7_quote → {price, prevClose, asOf, name, session}。 */
+    function parseYahooV7Quote(item) {
+        if (!isPlainObject(item)) return {price: null, prevClose: null, asOf: null, name: null, session: null};
+        const cand = (pk, tk, sess) => {
+            const p = toPositive(item[pk]);
+            const t = toInt(item[tk]);
+            return [p, isValidTs(t) ? t : null, sess];
+        };
+        const reg = cand("regularMarketPrice", "regularMarketTime", "regular");
+        const pre = cand("preMarketPrice", "preMarketTime", "pre");
+        const post = cand("postMarketPrice", "postMarketTime", "post");
+        const ovr = cand("overnightMarketPrice", "overnightMarketTime", "overnight");
+        const fullday = toPositive(item.fulldayPrice);
+        const prevReg = toPositive(item.regularMarketPreviousClose) || toPositive(item.previousClose);
+        const name = item.shortName || item.longName || null;
+        const state = String(item.marketState || "").trim().toUpperCase();
+
+        const build = chosen => {
+            const [p, t, sess] = chosen;
+            const prev = hasOwn(EXTENDED_SESSIONS, sess) ? (reg[0] || prevReg) : prevReg;
+            return {price: p, prevClose: prev, asOf: t, name, session: p !== null ? sess : null};
+        };
+
+        if (state === "REGULAR" && reg[0] !== null) return build(reg);
+        if (state === "PRE" || state === "PREPRE") {
+            if (pre[0] !== null) return build(pre);
+            if (ovr[0] !== null && (ovr[1] || 0) >= (reg[1] || 0)) return build(ovr);
+            if (fullday !== null && reg[0] !== null && fullday !== reg[0]) return build([fullday, null, "pre"]);
+            if (reg[0] !== null) return build(reg);
+        } else if (state === "POST" || state === "POSTPOST") {
+            if (post[0] !== null) return build(post);
+            if (ovr[0] !== null && (ovr[1] || 0) >= (reg[1] || 0)) return build(ovr);
+            if (fullday !== null && reg[0] !== null && fullday !== reg[0]) return build([fullday, null, "post"]);
+            if (reg[0] !== null) return build(reg);
+        } else if (state === "OVERNIGHT") {
+            if (ovr[0] !== null) return build(ovr);
+            if (fullday !== null && reg[0] !== null && fullday !== reg[0]) return build([fullday, null, "overnight"]);
+            if (post[0] !== null && (post[1] || 0) > (reg[1] || 0)) return build(post);
+            if (reg[0] !== null) return build(reg);
+        }
+
+        let best = null;
+        let bestTs = -1;
+        [reg, post, pre, ovr].forEach(c => {
+            if (c[0] === null) return;
+            const tsVal = c[1] !== null ? c[1] : 0;
+            if (best === null || tsVal > bestTs) {
+                best = c;
+                bestTs = tsVal;
+            }
+        });
+        if (best !== null) return build(best);
+        return {price: null, prevClose: prevReg, asOf: null, name, session: null};
     }
 
     /** 對應 vix_from_chart → {value, previousValue, date}。 */
@@ -451,6 +579,133 @@
         return out;
     }
 
+    // ------------------------------------------------------------------ Webull / CNBC（美股 23H 與盤前盤後）
+
+    function isTruthyFlag(val) {
+        return val === 1 || val === "1" || val === true;
+    }
+
+    /** 對應 parse_webull_row → {price, prevClose, asOf, name, session}。 */
+    function parseWebullRow(row) {
+        if (!isPlainObject(row)) return {price: null, prevClose: null, asOf: null, name: null, session: null};
+        const status = String(row.status || row.tradeStatus || "").trim().toUpperCase();
+        const isNight = isTruthyFlag(row.nightTradeSession) || isTruthyFlag(row.overnight)
+            || status === "N" || status === "O" || status === "B";
+        const regPrice = toPositive(row.close);
+        const preClose = toPositive(row.preClose);
+        const pPrice = toPositive(row.pPrice);
+        const nPrice = toPositive(row.nPrice) || toPositive(row.overnightPrice) || pPrice;
+        const tradeTs = parseIsoTs(row.tradeTime);
+        const nTs = parseIsoTs(row.nTradeTime) || tradeTs;
+        const mkTs = parseIsoTs(row.mkTradeTime);
+        const name = row.name || null;
+
+        if (isNight && nPrice !== null) {
+            return {price: nPrice, prevClose: regPrice || preClose, asOf: nTs || mkTs, name, session: "overnight"};
+        }
+        if (status === "F" && pPrice !== null) {
+            return {price: pPrice, prevClose: regPrice || preClose, asOf: tradeTs || mkTs, name, session: "pre"};
+        }
+        if (status === "A" && pPrice !== null) {
+            return {price: pPrice, prevClose: regPrice || preClose, asOf: tradeTs || mkTs, name, session: "post"};
+        }
+        if (status === "T" && regPrice !== null) {
+            return {price: regPrice, prevClose: preClose, asOf: tradeTs || mkTs, name, session: "regular"};
+        }
+        if (pPrice !== null && tradeTs !== null && (mkTs === null || tradeTs > mkTs)) {
+            return {price: pPrice, prevClose: regPrice || preClose, asOf: tradeTs, name, session: "post"};
+        }
+        return {
+            price: regPrice,
+            prevClose: preClose,
+            asOf: mkTs || tradeTs,
+            name,
+            session: regPrice !== null ? "regular" : null,
+        };
+    }
+
+    /** 對應 match_webull_rows：Webull realtime 陣列 → {ticker: 解析結果}。 */
+    function matchWebullRows(rows, tickers) {
+        const wanted = {};
+        (tickers || []).forEach(t => {
+            const u = normTicker(t);
+            if (u) wanted[u] = true;
+        });
+        const out = {};
+        (rows || []).forEach(row => {
+            if (!isPlainObject(row)) return;
+            const sym = normTicker(row.symbol || row.disSymbol);
+            if (sym && hasOwn(wanted, sym)) out[sym] = parseWebullRow(row);
+        });
+        return out;
+    }
+
+    function cnbcSessionFromCode(code) {
+        const val = String(code || "").trim().toUpperCase();
+        if (val === "PRE" || val === "PRE_MKT") return "pre";
+        if (val === "POST" || val === "POST_MKT") return "post";
+        if (val === "OVR" || val === "OVR_MKT" || val === "OVERNIGHT" || val === "EXT" || val === "EXT_MKT") {
+            return "overnight";
+        }
+        if (val === "REG" || val === "REG_MKT") return "regular";
+        return null;
+    }
+
+    /** 對應 parse_cnbc_quote → {price, prevClose, asOf, name, session}。 */
+    function parseCnbcQuote(row) {
+        if (!isPlainObject(row)) return {price: null, prevClose: null, asOf: null, name: null, session: null};
+        const status = String(row.curmktstatus || "").trim().toUpperCase();
+        const ext = isPlainObject(row.ExtendedMktQuote) ? row.ExtendedMktQuote : {};
+        const regPrice = toPositive(row.last);
+        const prevClose = toPositive(row.previous_day_closing);
+        const extPrice = toPositive(ext.last);
+        const extTs = parseIsoTs(ext.last_time);
+        const regTs = parseIsoTs(row.last_time);
+        const name = row.name || row.shortName || null;
+
+        if (status !== "REG_MKT" && extPrice !== null) {
+            const session = cnbcSessionFromCode(ext.type) || cnbcSessionFromCode(status) || "post";
+            return {
+                price: extPrice,
+                prevClose: regPrice || prevClose,
+                asOf: extTs || regTs,
+                name,
+                session,
+            };
+        }
+        return {
+            price: regPrice,
+            prevClose,
+            asOf: regTs,
+            name,
+            session: regPrice !== null ? "regular" : null,
+        };
+    }
+
+    /** 對應 match_cnbc_quotes：CNBC FormattedQuote 清單 → {ticker: 解析結果}。 */
+    function matchCnbcQuotes(rows, tickers) {
+        const wanted = {};
+        (tickers || []).forEach(t => {
+            const u = normTicker(t);
+            if (u) wanted[u] = true;
+        });
+        const out = {};
+        (rows || []).forEach(row => {
+            if (!isPlainObject(row)) return;
+            const sym = normTicker(row.symbol);
+            if (sym && hasOwn(wanted, sym)) out[sym] = parseCnbcQuote(row);
+        });
+        return out;
+    }
+
+    /** 對應 fx_info_from_cnbc：CNBC TWD= 匯率列 → {value, source, asOf, isFallback}；不合理回傳 null。 */
+    function fxInfoFromCnbc(row, cfg) {
+        if (!isPlainObject(row)) return null;
+        const rate = toPositive(row.last);
+        if (!fxPlausible(rate, cfg)) return null;
+        return {value: rate, source: "cnbc", asOf: parseIsoTs(row.last_time), isFallback: false};
+    }
+
     // ------------------------------------------------------------------ 共識報價
 
     function relDiff(p1, p2) {
@@ -459,7 +714,7 @@
 
     /**
      * 對應 resolve_consensus（規則說明見 portfolio_data.py）。cfg = APP_CONFIG.consensus。
-     * 回傳 {price, source, conflict, stale, sources: {來源: 價格}, asOf}
+     * 回傳 {price, source, conflict, stale, sources: {來源: 價格}, asOf, session}
      */
     function resolveConsensus(quotes, priority, cfg) {
         requireNumbers(cfg, ["twoSourceMaxDiff", "staleGapSeconds"], "consensus");
@@ -472,17 +727,26 @@
         const order = priority.filter(s => hasOwn(q, s))
             .concat(Object.keys(q).filter(s => priority.indexOf(s) < 0).sort());
         let valid = order.filter(s => isValidPrice(q[s].price));
-        const result = {price: null, source: null, conflict: false, stale: false, sources: {}, asOf: null};
+        const result = {price: null, source: null, conflict: false, stale: false, sources: {}, asOf: null, session: null};
         valid.forEach(s => { result.sources[s] = q[s].price; });
 
         const asOf = src => (isValidTs(q[src].asOf) ? q[src].asOf : null);
+        const sessOf = src => (typeof q[src].session === "string" && q[src].session ? q[src].session : null);
+
+        const extDated = valid.filter(s => hasOwn(EXTENDED_SESSIONS, sessOf(s)) && asOf(s) !== null).map(asOf);
+        if (extDated.length) {
+            const newestExt = Math.max.apply(null, extDated);
+            valid = valid.filter(s => hasOwn(EXTENDED_SESSIONS, sessOf(s))
+                || (asOf(s) !== null && asOf(s) >= newestExt));
+        }
+
         const dated = valid.map(asOf).filter(ts => ts !== null);
         if (dated.length >= 2) {
             const newest = Math.max.apply(null, dated);
             valid = valid.filter(s => asOf(s) === null || newest - asOf(s) <= staleGap);
         }
         const pick = (src, conflict) => Object.assign(result, {
-            price: q[src].price, source: src, conflict: !!conflict, asOf: asOf(src),
+            price: q[src].price, source: src, conflict: !!conflict, asOf: asOf(src), session: sessOf(src),
         });
 
         if (!valid.length) {
@@ -515,7 +779,7 @@
     }
 
     const TW_PRIORITY = ["twse", "cnyes", "yahoo"];
-    const US_PRIORITY = ["yahoo", "cnyes"];
+    const US_PRIORITY = ["webull", "yahoo", "cnbc", "cnyes"];
 
     function quoteMeta(consensus) {
         return {
@@ -524,6 +788,7 @@
             stale: consensus.stale,
             sources: consensus.sources,
             asOf: consensus.asOf,
+            session: nullish(consensus.session),
         };
     }
 
@@ -540,14 +805,20 @@
         }, quoteMeta(consensus));
     }
 
-    /** 對應 _us_quote：美股兩源共識（美元），以匯率換成台幣；sources 內為美元報價。 */
-    function usQuote(yahoo, cnyes, fxRate, cfg) {
+    /** 對應 _us_quote：美股四源時段感知共識（Webull + Yahoo + CNBC + 鉅亨網），以匯率換成台幣。 */
+    function usQuote(yahoo, cnyes, fxRate, cfg, extra) {
         yahoo = yahoo || {};
         cnyes = cnyes || {};
-        const consensus = resolveConsensus({yahoo, cnyes}, US_PRIORITY, cfg);
+        extra = isPlainObject(extra) ? extra : {};
+        const webull = isPlainObject(extra.webull) ? extra.webull : null;
+        const cnbc = isPlainObject(extra.cnbc) ? extra.cnbc : null;
+        const bucket = {yahoo, cnyes};
+        if (webull && Object.keys(webull).length) bucket.webull = webull;
+        if (cnbc && Object.keys(cnbc).length) bucket.cnbc = cnbc;
+        const consensus = resolveConsensus(bucket, US_PRIORITY, cfg);
         const usd = consensus.price;
         return Object.assign({
-            name: yahoo.name || nullish(cnyes.name),
+            name: yahoo.name || (webull && webull.name) || (cnbc && cnbc.name) || nullish(cnyes.name),
             price: usd !== null && fxRate ? round(usd * fxRate, 2) : null,
             priceUsd: usd,
             currency: "TWD",
@@ -1106,15 +1377,17 @@
 
     return {
         // 文字 / 數值
-        esc, toFloat, toPositive, toInt, isValidPrice, isValidTs, round, compensatedSum,
+        esc, toFloat, toPositive, toInt, isValidPrice, isValidTs, parseIsoTs, round, compensatedSum,
         // 代號
         normTicker, isTaiwanTicker, isCash, twseChannel, cnyesSymbol, twseChannelMap, cnyesSymbolMap,
         // 日期
         marketDate, parseLocalDate, localDateStr, taipeiDateStr, exchangeDateStr, daysOld, minutesSince,
         freshnessLevel, upsertLastPoint,
         // 報價
-        chartCloses, dailyBars, prevCloseFromChart, yahooQuoteFromChart, vixFromChart, fxPlausible, fxInfoFromYahoo,
+        chartCloses, dailyBars, prevCloseFromChart, yahooQuoteFromChart, parseYahooV7Quote, vixFromChart,
+        fxPlausible, fxInfoFromYahoo, fxInfoFromCnbc,
         firstPositiveFromBook, parseTwseRow, parseCnyesRow, matchTwseRows, matchCnyesRows,
+        parseWebullRow, matchWebullRows, parseCnbcQuote, matchCnbcQuotes,
         resolveConsensus, twQuote, usQuote, TW_PRIORITY, US_PRIORITY,
         // 五線譜 / 持股
         computeLohas, betaBucket, summarizePositions,

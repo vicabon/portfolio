@@ -4,12 +4,11 @@
 可正常連到 Yahoo chart API、台灣證交所與鉅亨網。因此本模組一律以 requests 實作：
 
 - 台股/台灣 ETF：三源交叉比對（TWSE MIS + 鉅亨網 Anue + Yahoo Finance）。
-- 美股/美股 ETF：雙源交叉比對（Yahoo Finance + 鉅亨網 Anue）。
-  每個來源都回傳 {price, prevClose, asOf}；沒有即時價時 price 為 None（不拿昨收冒充），
-  由 resolve_consensus() 決定採用哪個價格（規則見該函式說明）。
-- 匯率：Yahoo TWD=X 優先、Google Finance 備援；兩者都失敗才用 config.json 的
-  fx.fallbackRate，並標記 isFallback。（靜態頁的瀏覽器即時刷新只有 Yahoo 一源——
-  Google Finance 不在 Worker 白名單——失敗時沿用快照匯率。）
+- 美股/美股 ETF：四源時段感知共識（Webull 23H/全市場 + Yahoo v7/v8 盤前盤後夜盤 + CNBC + 鉅亨網正規盤備援）。
+  每個來源都回傳 {price, prevClose, asOf, name, session?}；沒有即時價時 price 為 None（不拿昨收冒充），
+  由 resolve_consensus() 決定採用哪個價格（盤前/盤後/夜盤時段自動排除停在舊收盤價的純正規盤來源）。
+- 匯率：Yahoo TWD=X 優先、Google Finance 次之、CNBC TWD= 備援；皆失敗才用 config.json 的
+  fx.fallbackRate，並標記 isFallback。（靜態頁瀏覽器刷新支援 Yahoo 代理與 CNBC 原生 CORS 直連。）
 - 歷史：Yahoo chart API 日收盤價；股票分割依 splits.json 與 Yahoo events=split 自動還原；
   美股以歷史匯率換算台幣。
 - 共用常數（額外五線譜清單、門檻、Beta 分桶規則）集中在 config.json，
@@ -171,8 +170,12 @@ def _get(url, source, timeout=10, **kwargs):
 
 _CASH_TICKERS = frozenset(str(t).strip().upper() for t in CONFIG["cashTickers"])
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_ISO_TS_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})$"
+)
 # 合理的報價時間範圍（2000-01-01 ~ 2100-01-01，epoch 秒）；用來擋掉毫秒或亂碼時間戳
 _TS_MIN, _TS_MAX = 946684800, 4102444800
+_EXTENDED_SESSIONS = frozenset({"pre", "post", "overnight"})
 
 
 def is_taiwan_ticker(ticker):
@@ -221,6 +224,29 @@ def _is_valid_ts(value):
         and not isinstance(value, bool)
         and _TS_MIN <= value <= _TS_MAX
     )
+
+
+def _parse_iso_ts(value):
+    """解析帶時區的 ISO 8601 時間字串（支援 Z、+0000、-0500、+08:00 與毫秒）→ epoch 秒或 None。"""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    match = _ISO_TS_RE.fullmatch(text)
+    if not match:
+        return None
+    tz = match.group(7)
+    if tz == "Z":
+        tz_norm = "+00:00"
+    elif len(tz) == 5:
+        tz_norm = tz[:3] + ":" + tz[3:]
+    else:
+        tz_norm = tz
+    iso = f"{match.group(1)}-{match.group(2)}-{match.group(3)}T{match.group(4)}:{match.group(5)}:{match.group(6)}{tz_norm}"
+    try:
+        ts = int(datetime.datetime.fromisoformat(iso).timestamp())
+    except ValueError:
+        return None
+    return ts if _is_valid_ts(ts) else None
 
 
 def _first_positive_from_book(raw):
@@ -297,9 +323,18 @@ def safe_result(future, default, label):
 
 _YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
 _YAHOO_CHART_FALLBACK = "https://query2.finance.yahoo.com/v8/finance/chart/{sym}"
+_YAHOO_V7_URLS = (
+    "https://query2.finance.yahoo.com/v7/finance/quote",
+    "https://query1.finance.yahoo.com/v7/finance/quote",
+)
+_YAHOO_CRUMB_SEED_URL = "https://fc.yahoo.com"
+_YAHOO_CRUMB_URL = "https://query1.finance.yahoo.com/v1/test/getcrumb"
+_yahoo_v7_lock = threading.Lock()
+_yahoo_v7_state = {"crumb": None, "ts": 0.0}
+_YAHOO_CRUMB_TTL_SECONDS = 1800
 
 
-def _yahoo_chart(ticker, rng=None, interval="1d", period1=None, period2=None, events=None):
+def _yahoo_chart(ticker, rng=None, interval="1d", period1=None, period2=None, events=None, include_pre_post=False):
     """回傳 Yahoo chart API 的 result[0]，失敗自動切換 query2 備援。"""
     params = {"interval": interval}
     if period1 is not None:
@@ -310,6 +345,8 @@ def _yahoo_chart(ticker, rng=None, interval="1d", period1=None, period2=None, ev
         params["range"] = rng or "5d"
     if events:
         params["events"] = events
+    if include_pre_post:
+        params["includePrePost"] = "true"
     last_error = None
     for tmpl in (_YAHOO_CHART, _YAHOO_CHART_FALLBACK):
         try:
@@ -365,13 +402,63 @@ def _prev_close_from_chart(result):
     return _to_positive_float(meta.get("chartPreviousClose"))
 
 
+def _infer_yahoo_chart_session(meta, ts):
+    """由 Yahoo chart meta.currentTradingPeriod 推斷時間戳所屬時段（pre / regular / post / overnight）。"""
+    periods = meta.get("currentTradingPeriod") if isinstance(meta, dict) else None
+    if not isinstance(periods, dict) or not _is_valid_ts(ts):
+        return "post"
+    for key in ("pre", "regular", "post"):
+        block = periods.get(key)
+        if not isinstance(block, dict):
+            continue
+        start = _to_int(block.get("start"))
+        end = _to_int(block.get("end"))
+        if start is not None and end is not None and start < end and start <= ts <= end:
+            return key
+    return "overnight"
+
+
+def _last_valid_bar(result):
+    """回傳 chart 中最後一根有效收盤價 (ts, close)；沒有回傳 (None, None)。"""
+    stamps = (result or {}).get("timestamp") or []
+    closes = _chart_closes(result)
+    for ts, close in reversed(list(zip(stamps, closes))):
+        val = _to_positive_float(close)
+        t_int = _to_int(ts)
+        if val is not None and _is_valid_ts(t_int):
+            return t_int, val
+    return None, None
+
+
 def yahoo_quote_from_chart(result):
-    """Yahoo chart result → {"price", "prevClose", "asOf", "name"}（前端 core.js yahooQuoteFromChart 同一套）。"""
+    """Yahoo chart result → {"price", "prevClose", "asOf", "name", ...}（前端 core.js yahooQuoteFromChart 同一套）。
+
+    若帶 includePrePost=true 的分鐘圖有比 regularMarketTime 更新的成交 K 棒，
+    優先採用盤前/盤後即時價（meta.fulldayPrice 或最後 K 棒收盤）並標記 session。
+    """
     if not result:
         return {"price": None, "prevClose": None, "asOf": None, "name": None}
     meta = result.get("meta") or {}
-    price = _to_positive_float(meta.get("regularMarketPrice"))
-    as_of = _to_int(meta.get("regularMarketTime"))
+    reg_price = _to_positive_float(meta.get("regularMarketPrice"))
+    reg_time = _to_int(meta.get("regularMarketTime"))
+    name = meta.get("shortName") or meta.get("longName") or None
+
+    if meta.get("hasPrePostMarketData") and _is_valid_ts(reg_time):
+        last_ts, last_close = _last_valid_bar(result)
+        if last_ts is not None and last_ts > reg_time:
+            ext_price = _to_positive_float(meta.get("fulldayPrice")) or last_close
+            session = _infer_yahoo_chart_session(meta, last_ts)
+            prev = reg_price if session != "regular" else None
+            return {
+                "price": ext_price,
+                "prevClose": prev or _prev_close_from_chart(result),
+                "asOf": last_ts,
+                "name": name,
+                "session": session,
+            }
+
+    price = reg_price
+    as_of = reg_time
     if price is None:
         bars = _daily_bars(result)
         if bars:
@@ -380,13 +467,149 @@ def yahoo_quote_from_chart(result):
         "price": price,
         "prevClose": _prev_close_from_chart(result),
         "asOf": as_of,
-        "name": meta.get("shortName") or meta.get("longName") or None,
+        "name": name,
     }
 
 
 def _yahoo_quote_detail(ticker):
-    """Yahoo 即時報價。回傳 {"price", "prevClose", "asOf", "name"}。"""
+    """Yahoo chart 單檔報價。美股個股/ETF 自動以 1d/5m includePrePost=true 取得盤前/盤後即時價。"""
+    upper = str(ticker or "").strip().upper()
+    if upper and not is_taiwan_ticker(upper) and upper != "TWD=X" and not upper.startswith("^"):
+        chart_res = _yahoo_chart(upper, rng="1d", interval="5m", include_pre_post=True)
+        if chart_res is not None:
+            return yahoo_quote_from_chart(chart_res)
     return yahoo_quote_from_chart(_yahoo_chart(ticker, rng="5d"))
+
+
+def parse_yahoo_v7_quote(item):
+    """解析 Yahoo v7/finance/quote 單筆項目 → {price, prevClose, asOf, name, session}（core.js parseYahooV7Quote 同一套）。"""
+    if not isinstance(item, dict):
+        return {"price": None, "prevClose": None, "asOf": None, "name": None, "session": None}
+
+    def cand(price_key, time_key, session):
+        p = _to_positive_float(item.get(price_key))
+        t = _to_int(item.get(time_key))
+        return (p, t if _is_valid_ts(t) else None, session)
+
+    reg = cand("regularMarketPrice", "regularMarketTime", "regular")
+    pre = cand("preMarketPrice", "preMarketTime", "pre")
+    post = cand("postMarketPrice", "postMarketTime", "post")
+    ovr = cand("overnightMarketPrice", "overnightMarketTime", "overnight")
+    fullday = _to_positive_float(item.get("fulldayPrice"))
+    prev_reg = _to_positive_float(item.get("regularMarketPreviousClose")) or _to_positive_float(item.get("previousClose"))
+    name = item.get("shortName") or item.get("longName") or None
+    state = str(item.get("marketState") or "").strip().upper()
+
+    def build(chosen):
+        p, t, sess = chosen
+        prev = (reg[0] or prev_reg) if (sess in _EXTENDED_SESSIONS) else prev_reg
+        return {"price": p, "prevClose": prev, "asOf": t, "name": name, "session": sess if p is not None else None}
+
+    if state == "REGULAR" and reg[0] is not None:
+        return build(reg)
+    if state in ("PRE", "PREPRE"):
+        if pre[0] is not None:
+            return build(pre)
+        if ovr[0] is not None and (ovr[1] or 0) >= (reg[1] or 0):
+            return build(ovr)
+        if fullday is not None and reg[0] is not None and fullday != reg[0]:
+            return build((fullday, None, "pre"))
+        if reg[0] is not None:
+            return build(reg)
+    elif state in ("POST", "POSTPOST"):
+        if post[0] is not None:
+            return build(post)
+        if ovr[0] is not None and (ovr[1] or 0) >= (reg[1] or 0):
+            return build(ovr)
+        if fullday is not None and reg[0] is not None and fullday != reg[0]:
+            return build((fullday, None, "post"))
+        if reg[0] is not None:
+            return build(reg)
+    elif state == "OVERNIGHT":
+        if ovr[0] is not None:
+            return build(ovr)
+        if fullday is not None and reg[0] is not None and fullday != reg[0]:
+            return build((fullday, None, "overnight"))
+        if post[0] is not None and (post[1] or 0) > (reg[1] or 0):
+            return build(post)
+        if reg[0] is not None:
+            return build(reg)
+
+    # CLOSED 或未知狀態：挑時間戳最新者（同時間或皆無時間戳時以 regular 優先）
+    best = None
+    best_ts = -1
+    for candidate in (reg, post, pre, ovr):
+        if candidate[0] is None:
+            continue
+        ts_val = candidate[1] if candidate[1] is not None else 0
+        if best is None or ts_val > best_ts:
+            best = candidate
+            best_ts = ts_val
+    if best is not None:
+        return build(best)
+    return {"price": None, "prevClose": prev_reg, "asOf": None, "name": name, "session": None}
+
+
+def _get_yahoo_crumb(force_refresh=False):
+    """取得 Yahoo v7 所需的 cookie + crumb，快取 30 分鐘；失敗回傳 None。"""
+    with _yahoo_v7_lock:
+        now = time.time()
+        if not force_refresh and _yahoo_v7_state["crumb"] and now - _yahoo_v7_state["ts"] < _YAHOO_CRUMB_TTL_SECONDS:
+            return _yahoo_v7_state["crumb"]
+        try:
+            SESSION.get(_YAHOO_CRUMB_SEED_URL, timeout=6)
+        except Exception:
+            pass
+        try:
+            resp = SESSION.get(_YAHOO_CRUMB_URL, timeout=6)
+            if resp.status_code == 200:
+                crumb = resp.text.strip()
+                if crumb and "<" not in crumb and len(crumb) <= 64:
+                    _yahoo_v7_state["crumb"] = crumb
+                    _yahoo_v7_state["ts"] = now
+                    return crumb
+        except Exception as error:
+            print("[yahoo-v7] 取得 crumb 失敗：" + str(error))
+        _yahoo_v7_state["crumb"] = None
+        _yahoo_v7_state["ts"] = 0.0
+        return None
+
+
+def _yahoo_v7_quotes(tickers):
+    """批次向 Yahoo v7/finance/quote 抓取即時報價（含盤前、盤後、夜盤與正規盤）。"""
+    clean = [t.strip().upper() for t in (tickers or []) if t and not is_cash(t)]
+    if not clean:
+        return {}
+    wanted = set(clean)
+    for attempt in range(2):
+        crumb = _get_yahoo_crumb(force_refresh=(attempt > 0))
+        if not crumb:
+            return {}
+        params = {"symbols": ",".join(clean), "crumb": crumb}
+        for url in _YAHOO_V7_URLS:
+            try:
+                resp = SESSION.get(url, params=params, timeout=(5, 8))
+                if resp.status_code in (401, 403):
+                    break  # 刷新 crumb 重試一次
+                resp.raise_for_status()
+                _record("yahoo-v7", "ok")
+                items = ((resp.json().get("quoteResponse") or {}).get("result")) or []
+                out = {}
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    sym = str(item.get("symbol") or "").strip().upper()
+                    if sym in wanted:
+                        out[sym] = parse_yahoo_v7_quote(item)
+                if not out:
+                    _record("yahoo-v7", "empty")
+                return out
+            except Exception as error:
+                _record("yahoo-v7", "fail")
+                print("[yahoo-v7] 批次報價失敗：" + str(error))
+        if attempt == 0:
+            continue
+    return {}
 
 
 # ------------------------------------------------------------------ 股票分割
@@ -544,10 +767,40 @@ def _google_finance_usd_twd_info():
     return None
 
 
+def _cnbc_usd_twd_info():
+    """CNBC TWD= 即時匯率備援。"""
+    try:
+        resp = _get(
+            _CNBC_QUOTES_URL,
+            "cnbc-fx",
+            params={
+                "symbols": "TWD=",
+                "requestMethod": "itv",
+                "noform": "1",
+                "partnerId": "2",
+                "fund": "1",
+                "exthrs": "1",
+                "output": "json",
+                "events": "1",
+            },
+            timeout=8,
+        )
+        rows = _cnbc_extract_rows(resp.json())
+    except Exception as error:
+        print("[fx] CNBC 匯率取得失敗：" + str(error))
+        return None
+    if rows:
+        info = fx_info_from_cnbc(rows[0])
+        if info is not None:
+            return info
+    _record("cnbc-fx", "empty")
+    return None
+
+
 def get_usd_twd_rate_info():
     """USD -> TWD 匯率：{"value", "source", "asOf", "isFallback"}。
 
-    順序 Yahoo TWD=X → Google Finance → config.json fx.fallbackRate（isFallback=True，頁面標示「匯率暫缺」）。
+    順序 Yahoo TWD=X → Google Finance → CNBC TWD= → config.json fx.fallbackRate（isFallback=True，頁面標示「匯率暫缺」）。
     """
     with _fx_lock:
         now = time.time()
@@ -556,7 +809,7 @@ def get_usd_twd_rate_info():
             ttl = _FX_FALLBACK_TTL_SECONDS if info["isFallback"] else _FX_TTL_SECONDS
             if now - _fx_cache["ts"] < ttl:
                 return dict(info)
-        info = _yahoo_usd_twd_info() or _google_finance_usd_twd_info()
+        info = _yahoo_usd_twd_info() or _google_finance_usd_twd_info() or _cnbc_usd_twd_info()
         if info is None:
             print("[fx] 匯率來源皆失敗，暫以 fallbackRate 估算")
             info = {
@@ -580,6 +833,11 @@ def get_usd_twd_rate():
 _TWSE_URL = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp"
 _TWSE_BATCH = 20  # 每次查詢的頻道數（ex_ch 以 | 串接）
 _CNYES_QUOTES = "https://ws.api.cnyes.com/ws/api/v1/quote/quotes/{syms}"
+_CNBC_QUOTES_URL = "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
+_WEBULL_SEARCH_URL = "https://quotes-gw.webullfintech.com/api/search/pc/tickers"
+_WEBULL_REALTIME_URL = "https://quotes-gw.webullfintech.com/api/bgw/quote/realtime"
+_webull_id_lock = threading.Lock()
+_webull_id_cache = {}  # US ticker -> integer tickerId
 
 
 def _parse_twse_row(row):
@@ -705,6 +963,234 @@ def match_cnyes_rows(rows, symbol_map):
     return out
 
 
+# ------------------------------------------------------------------ Webull / CNBC（美股 23H 與盤前盤後）
+
+def parse_webull_row(row):
+    """Webull realtime 單筆 → {price, prevClose, asOf, name, session}（core.js parseWebullRow 同一套）。"""
+    if not isinstance(row, dict):
+        return {"price": None, "prevClose": None, "asOf": None, "name": None, "session": None}
+    status = str(row.get("status") or row.get("tradeStatus") or "").strip().upper()
+    is_night = (
+        row.get("nightTradeSession") in (1, "1", True)
+        or row.get("overnight") in (1, "1", True)
+        or status in ("N", "O", "B")
+    )
+    reg_price = _to_positive_float(row.get("close"))
+    pre_close = _to_positive_float(row.get("preClose"))
+    p_price = _to_positive_float(row.get("pPrice"))
+    n_price = _to_positive_float(row.get("nPrice")) or _to_positive_float(row.get("overnightPrice")) or p_price
+    trade_ts = _parse_iso_ts(row.get("tradeTime"))
+    n_ts = _parse_iso_ts(row.get("nTradeTime")) or trade_ts
+    mk_ts = _parse_iso_ts(row.get("mkTradeTime"))
+    name = row.get("name") or None
+
+    if is_night and n_price is not None:
+        return {"price": n_price, "prevClose": reg_price or pre_close, "asOf": n_ts or mk_ts, "name": name, "session": "overnight"}
+    if status == "F" and p_price is not None:
+        return {"price": p_price, "prevClose": reg_price or pre_close, "asOf": trade_ts or mk_ts, "name": name, "session": "pre"}
+    if status == "A" and p_price is not None:
+        return {"price": p_price, "prevClose": reg_price or pre_close, "asOf": trade_ts or mk_ts, "name": name, "session": "post"}
+    if status == "T" and reg_price is not None:
+        return {"price": reg_price, "prevClose": pre_close, "asOf": trade_ts or mk_ts, "name": name, "session": "regular"}
+    if p_price is not None and trade_ts is not None and (mk_ts is None or trade_ts > mk_ts):
+        return {"price": p_price, "prevClose": reg_price or pre_close, "asOf": trade_ts, "name": name, "session": "post"}
+    return {
+        "price": reg_price,
+        "prevClose": pre_close,
+        "asOf": mk_ts or trade_ts,
+        "name": name,
+        "session": "regular" if reg_price is not None else None,
+    }
+
+
+def match_webull_rows(rows, tickers):
+    """Webull realtime 陣列 → {ticker: 解析結果}（core.js matchWebullRows 同一套）。"""
+    wanted = {str(t).strip().upper() for t in (tickers or []) if t and str(t).strip()}
+    out = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        sym = str(row.get("symbol") or row.get("disSymbol") or "").strip().upper()
+        if sym in wanted:
+            out[sym] = parse_webull_row(row)
+    return out
+
+
+def _webull_lookup_id(ticker):
+    sym = ticker.strip().upper()
+    with _webull_id_lock:
+        if sym in _webull_id_cache:
+            return _webull_id_cache[sym]
+    try:
+        resp = _get(
+            _WEBULL_SEARCH_URL,
+            "webull-id",
+            params={"keyword": sym, "pageIndex": 1, "pageSize": 5},
+            timeout=6,
+        )
+        rows = resp.json().get("data") or []
+    except Exception as error:
+        print("[webull] 查 tickerId 失敗 " + sym + "：" + str(error))
+        return None
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("symbol") or "").strip().upper() == sym and str(item.get("regionCode") or "").upper() == "US":
+            tid = _to_int(item.get("tickerId"))
+            if tid:
+                with _webull_id_lock:
+                    _webull_id_cache[sym] = tid
+                return tid
+    _record("webull-id", "empty")
+    return None
+
+
+def _webull_quotes(tickers):
+    """批次向 Webull 抓取美股即時報價（全市場綜合行情 + 24H 夜盤）。"""
+    us = [t.strip().upper() for t in (tickers or []) if t and not is_cash(t) and not is_taiwan_ticker(t)]
+    if not us:
+        return {}
+    id_map = {}
+    need_lookup = []
+    with _webull_id_lock:
+        for sym in us:
+            if sym in _webull_id_cache:
+                id_map[sym] = _webull_id_cache[sym]
+            else:
+                need_lookup.append(sym)
+    if need_lookup:
+        with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(need_lookup))) as pool:
+            futures = {sym: pool.submit(_webull_lookup_id, sym) for sym in need_lookup}
+            for sym, fut in futures.items():
+                tid = safe_result(fut, None, "webull-id " + sym)
+                if tid:
+                    id_map[sym] = tid
+    if not id_map:
+        return {}
+    try:
+        resp = _get(
+            _WEBULL_REALTIME_URL,
+            "webull",
+            params={"ids": ",".join(str(v) for v in id_map.values()), "includeSecu": 1, "delay": 0, "more": 1},
+            timeout=8,
+        )
+        rows = resp.json()
+        if not isinstance(rows, list):
+            rows = []
+    except Exception as error:
+        print("[webull] 美股即時報價失敗：" + str(error))
+        return {}
+    if not rows:
+        _record("webull", "empty")
+    return match_webull_rows(rows, list(id_map))
+
+
+def _cnbc_session_from_code(code):
+    val = str(code or "").strip().upper()
+    if val in ("PRE", "PRE_MKT"):
+        return "pre"
+    if val in ("POST", "POST_MKT"):
+        return "post"
+    if val in ("OVR", "OVR_MKT", "OVERNIGHT", "EXT", "EXT_MKT"):
+        return "overnight"
+    if val in ("REG", "REG_MKT"):
+        return "regular"
+    return None
+
+
+def _cnbc_extract_rows(payload):
+    raw = ((payload or {}).get("FormattedQuoteResult") or {}).get("FormattedQuote")
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, dict):
+        return [raw]
+    return []
+
+
+def parse_cnbc_quote(row):
+    """CNBC FormattedQuote 單筆 → {price, prevClose, asOf, name, session}（core.js parseCnbcQuote 同一套）。"""
+    if not isinstance(row, dict):
+        return {"price": None, "prevClose": None, "asOf": None, "name": None, "session": None}
+    status = str(row.get("curmktstatus") or "").strip().upper()
+    ext = row.get("ExtendedMktQuote") if isinstance(row.get("ExtendedMktQuote"), dict) else {}
+    reg_price = _to_positive_float(row.get("last"))
+    prev_close = _to_positive_float(row.get("previous_day_closing"))
+    ext_price = _to_positive_float(ext.get("last"))
+    ext_ts = _parse_iso_ts(ext.get("last_time"))
+    reg_ts = _parse_iso_ts(row.get("last_time"))
+    name = row.get("name") or row.get("shortName") or None
+
+    if status != "REG_MKT" and ext_price is not None:
+        session = _cnbc_session_from_code(ext.get("type")) or _cnbc_session_from_code(status) or "post"
+        return {
+            "price": ext_price,
+            "prevClose": reg_price or prev_close,
+            "asOf": ext_ts or reg_ts,
+            "name": name,
+            "session": session,
+        }
+    return {
+        "price": reg_price,
+        "prevClose": prev_close,
+        "asOf": reg_ts,
+        "name": name,
+        "session": "regular" if reg_price is not None else None,
+    }
+
+
+def match_cnbc_quotes(rows, tickers):
+    """CNBC FormattedQuote 清單 → {ticker: 解析結果}（core.js matchCnbcQuotes 同一套）。"""
+    wanted = {str(t).strip().upper() for t in (tickers or []) if t and str(t).strip()}
+    out = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        sym = str(row.get("symbol") or "").strip().upper()
+        if sym in wanted:
+            out[sym] = parse_cnbc_quote(row)
+    return out
+
+
+def fx_info_from_cnbc(row):
+    """CNBC TWD= 匯率列 → {value, source, asOf, isFallback}；不合理回傳 None（core.js fxInfoFromCnbc 同一套）。"""
+    if not isinstance(row, dict):
+        return None
+    rate = _to_positive_float(row.get("last"))
+    if not _fx_plausible(rate):
+        return None
+    return {"value": rate, "source": "cnbc", "asOf": _parse_iso_ts(row.get("last_time")), "isFallback": False}
+
+
+def _cnbc_quotes(tickers):
+    """批次向 CNBC 抓取美股即時報價（含盤前、盤後）。"""
+    us = [t.strip().upper() for t in (tickers or []) if t and not is_cash(t) and not is_taiwan_ticker(t)]
+    if not us:
+        return {}
+    try:
+        resp = _get(
+            _CNBC_QUOTES_URL,
+            "cnbc",
+            params={
+                "symbols": "|".join(us),
+                "requestMethod": "itv",
+                "noform": "1",
+                "partnerId": "2",
+                "fund": "1",
+                "exthrs": "1",
+                "output": "json",
+                "events": "1",
+            },
+            timeout=8,
+        )
+        rows = _cnbc_extract_rows(resp.json())
+    except Exception as error:
+        print("[cnbc] 美股即時報價失敗：" + str(error))
+        return {}
+    if not rows:
+        _record("cnbc", "empty")
+    return match_cnbc_quotes(rows, us)
+
+
 # ------------------------------------------------------------------ 共識報價
 
 def _rel_diff(p1, p2):
@@ -714,14 +1200,16 @@ def _rel_diff(p1, p2):
 def resolve_consensus(quotes, priority, max_diff=None, stale_gap=None):
     """多源股價共識。
 
-    quotes: {來源: {"price": float|None, "prevClose": float|None, "asOf": epoch 秒|None}}
+    quotes: {來源: {"price": float|None, "prevClose": float|None, "asOf": epoch 秒|None, "session": str|None}}
     規則（前端 core.js 的 resolveConsensus 實作同一套，由 tests/golden/consensus.json 約束）：
       1. 只有 price > 0 的來源能投票；沒有即時價的來源不投票，也不拿昨收冒充。
-      2. 至少兩個來源有 asOf 時，比最新來源舊超過 staleGapSeconds 的來源不投票。
-      3. 剩 1 源 → 採用；≥ 3 源 → 中位數（任兩源都不一致時標 conflict）。
-      4. 恰 2 源：差距 ≤ twoSourceMaxDiff → 依 priority；否則採 asOf 較新者並標 conflict。
-      5. 沒有任何即時價 → 依 priority 取昨收並標 stale（頁面顯示「沿用昨收」）。
-    回傳 {"price", "source", "conflict", "stale", "sources": {來源: 價格}, "asOf"}
+      2. 若有延伸時段來源（pre / post / overnight）且帶有效時間戳，則比該延伸報價更舊的純正規盤來源不投票
+         （避免盤後/夜盤期間停在 16:00 收盤價的來源拉偏共識或觸發假 conflict）。
+      3. 至少兩個來源有 asOf 時，比最新來源舊超過 staleGapSeconds 的來源不投票。
+      4. 剩 1 源 → 採用；≥ 3 源 → 中位數（任兩源都不一致時標 conflict）。
+      5. 恰 2 源：差距 ≤ twoSourceMaxDiff → 依 priority；否則採 asOf 較新者並標 conflict。
+      6. 沒有任何即時價 → 依 priority 取昨收並標 stale（頁面顯示「沿用昨收」）。
+    回傳 {"price", "source", "conflict", "stale", "sources": {來源: 價格}, "asOf", "session"}
     """
     cfg = CONFIG["consensus"]
     max_diff = cfg["twoSourceMaxDiff"] if max_diff is None else max_diff
@@ -736,11 +1224,24 @@ def resolve_consensus(quotes, priority, max_diff=None, stale_gap=None):
         "stale": False,
         "sources": {s: quotes[s]["price"] for s in valid},
         "asOf": None,
+        "session": None,
     }
 
     def as_of(src):
         ts = quotes[src].get("asOf")
         return ts if _is_valid_ts(ts) else None
+
+    def sess_of(src):
+        s = quotes[src].get("session")
+        return s if isinstance(s, str) and s else None
+
+    ext_dated = [as_of(s) for s in valid if sess_of(s) in _EXTENDED_SESSIONS and as_of(s) is not None]
+    if ext_dated:
+        newest_ext = max(ext_dated)
+        valid = [
+            s for s in valid
+            if sess_of(s) in _EXTENDED_SESSIONS or (as_of(s) is not None and as_of(s) >= newest_ext)
+        ]
 
     dated = [as_of(s) for s in valid if as_of(s) is not None]
     if len(dated) >= 2:
@@ -748,7 +1249,13 @@ def resolve_consensus(quotes, priority, max_diff=None, stale_gap=None):
         valid = [s for s in valid if as_of(s) is None or newest - as_of(s) <= stale_gap]
 
     def pick(src, conflict=False):
-        result.update(price=quotes[src]["price"], source=src, conflict=conflict, asOf=as_of(src))
+        result.update(
+            price=quotes[src]["price"],
+            source=src,
+            conflict=conflict,
+            asOf=as_of(src),
+            session=sess_of(src),
+        )
         return result
 
     if not valid:
@@ -783,11 +1290,12 @@ def _quote_meta(consensus):
         "stale": consensus["stale"],
         "sources": consensus["sources"],
         "asOf": consensus["asOf"],
+        "session": consensus.get("session"),
     }
 
 
 TW_PRIORITY = ("twse", "cnyes", "yahoo")
-US_PRIORITY = ("yahoo", "cnyes")
+US_PRIORITY = ("webull", "yahoo", "cnbc", "cnyes")
 
 
 def _tw_quote(twse, cnyes, yahoo):
@@ -803,13 +1311,18 @@ def _tw_quote(twse, cnyes, yahoo):
     return quote
 
 
-def _us_quote(yahoo, cnyes, fx_rate):
-    """美股兩源共識，再以匯率換成台幣（core.js usQuote 同一套；sources 內為美元報價）。"""
+def _us_quote(yahoo, cnyes, fx_rate, webull=None, cnbc=None):
+    """美股四源時段感知共識（Webull + Yahoo + CNBC + 鉅亨網），再以匯率換成台幣（core.js usQuote 同一套）。"""
     yahoo, cnyes = yahoo or {}, cnyes or {}
-    consensus = resolve_consensus({"yahoo": yahoo, "cnyes": cnyes}, priority=US_PRIORITY)
+    bucket = {"yahoo": yahoo, "cnyes": cnyes}
+    if webull:
+        bucket["webull"] = webull
+    if cnbc:
+        bucket["cnbc"] = cnbc
+    consensus = resolve_consensus(bucket, priority=US_PRIORITY)
     usd = consensus["price"]
     quote = {
-        "name": yahoo.get("name") or cnyes.get("name"),
+        "name": yahoo.get("name") or (webull or {}).get("name") or (cnbc or {}).get("name") or cnyes.get("name"),
         "price": round(usd * fx_rate, 2) if (usd is not None and fx_rate) else None,
         "priceUsd": usd,
         "currency": "TWD",
@@ -829,11 +1342,12 @@ def _cash_quote():
         "stale": False,
         "sources": {},
         "asOf": None,
+        "session": None,
     }
 
 
 def _fetch_quotes(tickers):
-    """實際抓取：TWSE 與鉅亨網各一次批次查詢，Yahoo 與匯率並行。"""
+    """實際抓取：台股（TWSE + 鉅亨網 + Yahoo v8）；美股（Webull + Yahoo v7/v8 + CNBC + 鉅亨網）並行。"""
     priced = [t for t in tickers if not is_cash(t)]
     tw = [t for t in priced if is_taiwan_ticker(t)]
     us = [t for t in priced if not is_taiwan_ticker(t)]
@@ -844,16 +1358,32 @@ def _fetch_quotes(tickers):
         f_cnyes = pool.submit(_cnyes_quotes, priced)
         f_twse = pool.submit(_twse_quotes, tw) if tw else None
         f_fx = pool.submit(get_usd_twd_rate_info) if us else None
-        f_yahoo = {t: pool.submit(_yahoo_quote_detail, t) for t in priced}
+        f_webull = pool.submit(_webull_quotes, us) if us else None
+        f_cnbc = pool.submit(_cnbc_quotes, us) if us else None
+        f_yahoo_v7 = pool.submit(_yahoo_v7_quotes, us) if us else None
+        f_yahoo_tw = {t: pool.submit(_yahoo_quote_detail, t) for t in tw}
+
         cnyes = safe_result(f_cnyes, {}, "cnyes")
         twse = safe_result(f_twse, {}, "twse") if f_twse else {}
         fx = safe_result(f_fx, None, "fx") if f_fx else None
-        yahoo = {t: safe_result(f, {}, "yahoo " + t) for t, f in f_yahoo.items()}
+        webull = safe_result(f_webull, {}, "webull") if f_webull else {}
+        cnbc = safe_result(f_cnbc, {}, "cnbc") if f_cnbc else {}
+        yahoo = safe_result(f_yahoo_v7, {}, "yahoo-v7") if f_yahoo_v7 else {}
+        for t, fut in f_yahoo_tw.items():
+            yahoo[t] = safe_result(fut, {}, "yahoo " + t)
+
+        # Yahoo v7 缺少的美股標的，自動退回 Yahoo v8（含盤前盤後）逐檔補抓
+        us_missing_yahoo = [t for t in us if t not in yahoo]
+        if us_missing_yahoo:
+            f_yahoo_us_fb = {t: pool.submit(_yahoo_quote_detail, t) for t in us_missing_yahoo}
+            for t, fut in f_yahoo_us_fb.items():
+                yahoo[t] = safe_result(fut, {}, "yahoo " + t)
+
     fx_rate = (fx or {}).get("value")
     for t in tw:
         out[t] = _tw_quote(twse.get(t), cnyes.get(t), yahoo.get(t))
     for t in us:
-        out[t] = _us_quote(yahoo.get(t), cnyes.get(t), fx_rate)
+        out[t] = _us_quote(yahoo.get(t), cnyes.get(t), fx_rate, webull=webull.get(t), cnbc=cnbc.get(t))
     return out
 
 
@@ -892,12 +1422,17 @@ def get_quote(ticker):
 
 
 def clear_caches():
-    """測試用：清除報價與匯率快取。"""
+    """測試用：清除報價、匯率、Yahoo crumb 與 Webull tickerId 快取。"""
     with _quote_lock:
         _quote_cache.clear()
     with _fx_lock:
         _fx_cache["info"] = None
         _fx_cache["ts"] = 0.0
+    with _yahoo_v7_lock:
+        _yahoo_v7_state["crumb"] = None
+        _yahoo_v7_state["ts"] = 0.0
+    with _webull_id_lock:
+        _webull_id_cache.clear()
 
 
 # ------------------------------------------------------------------ 歷史回溯

@@ -340,3 +340,95 @@ def test_market_indicators_offline_never_raises(offline, fixed_config):
     assert out["vix"] == {"value": None, "previousValue": None, "date": None}
     pe = out["nasdaq100ForwardPe"]["dollarliquidity"]
     assert pe["value"] is None and pe["error"]
+
+
+# ------------------------------------------------------------------ Webull / CNBC / Yahoo v7（美股 23H）
+
+def test_webull_quotes_lookup_and_cache_ids(fake_http):
+    fake_http.route(
+        pdata._WEBULL_SEARCH_URL,
+        FakeResponse({"data": [{"symbol": "FAKE", "regionCode": "US", "tickerId": 912345}]}),
+    )
+    fake_http.route(
+        pdata._WEBULL_REALTIME_URL,
+        FakeResponse([{
+            "symbol": "FAKE", "name": "Fake US ETF", "status": "F",
+            "close": "100.00", "preClose": "99.00", "pPrice": "98.45",
+            "tradeTime": "2026-12-10T13:02:33.486+0000", "mkTradeTime": "2026-12-09T21:00:00.000+0000",
+        }]),
+    )
+    out1 = pdata._webull_quotes(["FAKE", "9901.TW", "CASH"])
+    assert list(out1) == ["FAKE"]
+    assert (out1["FAKE"]["price"], out1["FAKE"]["session"], out1["FAKE"]["prevClose"]) == (98.45, "pre", 100.0)
+    assert fake_http.count(pdata._WEBULL_SEARCH_URL) == 1
+
+    # 第二次查詢重用 tickerId 快取，不再呼叫 search API
+    out2 = pdata._webull_quotes(["FAKE"])
+    assert out2["FAKE"]["price"] == 98.45
+    assert fake_http.count(pdata._WEBULL_SEARCH_URL) == 1
+
+
+def test_cnbc_quotes_and_fx_fallback(fake_http, fixed_config):
+    fake_http.route(
+        pdata._CNBC_QUOTES_URL,
+        lambda url, params=None, **_kw: FakeResponse({"FormattedQuoteResult": {"FormattedQuote": (
+            {"symbol": "TWD=", "last": "32.45", "last_time": "2026-12-10T08:10:00.000-0500"}
+            if (params or {}).get("symbols") == "TWD="
+            else [{
+                "symbol": "FAKE", "name": "Fake ETF", "curmktstatus": "PRE_MKT",
+                "last": "100.00", "previous_day_closing": "99.00",
+                "ExtendedMktQuote": {"type": "PRE_MKT", "last": "98.50", "last_time": "2026-12-10T08:02:24.506-0500"},
+            }]
+        )}}),
+    )
+    quotes = pdata._cnbc_quotes(["FAKE", "9901.TW"])
+    assert list(quotes) == ["FAKE"]
+    assert (quotes["FAKE"]["price"], quotes["FAKE"]["session"], quotes["FAKE"]["prevClose"]) == (98.5, "pre", 100.0)
+
+    # Yahoo 與 Google 匯率都失敗時，應退回 CNBC TWD=
+    fx = pdata.get_usd_twd_rate_info()
+    assert (fx["value"], fx["source"], fx["isFallback"]) == (32.45, "cnbc", False)
+
+
+def test_yahoo_v7_quotes_crumb_and_401_refresh(fake_http):
+    state = {"crumb_n": 0, "v7_n": 0}
+    fake_http.route(pdata._YAHOO_CRUMB_SEED_URL, FakeResponse(text="ok"))
+
+    def crumb_handler(_url, **_kw):
+        state["crumb_n"] += 1
+        return FakeResponse(text=f"crumb{state['crumb_n']}")
+
+    def v7_handler(_url, params=None, **_kw):
+        state["v7_n"] += 1
+        if state["v7_n"] == 1:
+            return FakeResponse(text="unauthorized", status=401)
+        return FakeResponse({"quoteResponse": {"result": [{
+            "symbol": "FAKE", "marketState": "OVERNIGHT", "shortName": "Fake US",
+            "regularMarketPrice": 100.0, "regularMarketTime": utc(2026, 12, 9, 21),
+            "overnightMarketPrice": 101.25, "overnightMarketTime": utc(2026, 12, 10, 4),
+        }]}})
+
+    fake_http.route(pdata._YAHOO_CRUMB_URL, crumb_handler)
+    fake_http.route(pdata._YAHOO_V7_URLS[0], v7_handler)
+
+    out = pdata._yahoo_v7_quotes(["FAKE"])
+    assert state["crumb_n"] == 2
+    assert (out["FAKE"]["price"], out["FAKE"]["session"], out["FAKE"]["prevClose"]) == (101.25, "overnight", 100.0)
+
+
+def test_yahoo_quote_detail_uses_prepost_for_us_tickers(fake_http):
+    t_reg = utc(2026, 12, 9, 21, 0)
+    t_pre = utc(2026, 12, 10, 13, 0)
+    fake_http.route(Q1 + "FAKE", chart_response(chart({
+        "gmtoffset": -18000, "hasPrePostMarketData": True,
+        "regularMarketPrice": 100.0, "regularMarketTime": t_reg,
+        "fulldayPrice": 98.2, "previousClose": 99.0,
+        "currentTradingPeriod": {
+            "pre": {"start": utc(2026, 12, 10, 9, 0), "end": utc(2026, 12, 10, 14, 30)},
+            "regular": {"start": utc(2026, 12, 10, 14, 30), "end": utc(2026, 12, 10, 21, 0)},
+            "post": {"start": utc(2026, 12, 10, 21, 0), "end": utc(2026, 12, 11, 1, 0)},
+        },
+    }, [t_pre], [98.2])))
+    q_us = pdata._yahoo_quote_detail("FAKE")
+    assert fake_http.calls[0][1]["params"] == {"interval": "5m", "range": "1d", "includePrePost": "true"}
+    assert (q_us["price"], q_us["asOf"], q_us["session"], q_us["prevClose"]) == (98.2, t_pre, "pre", 100.0)

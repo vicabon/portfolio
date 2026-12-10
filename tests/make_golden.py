@@ -102,10 +102,13 @@ def chart(meta=None, stamps=(), closes=()):
 
 def build_consensus():
     t = utc(2026, 11, 20, 5, 30)
-    q = lambda price=None, prev=None, as_of=None, name=None: {  # noqa: E731
-        "price": price, "prevClose": prev, "asOf": as_of, "name": name,
-    }
+    q = lambda price=None, prev=None, as_of=None, name=None, session=None: (  # noqa: E731
+        {"price": price, "prevClose": prev, "asOf": as_of, "name": name, "session": session}
+        if session is not None
+        else {"price": price, "prevClose": prev, "asOf": as_of, "name": name}
+    )
     tw = list(portfolio_data.TW_PRIORITY)
+    us = list(portfolio_data.US_PRIORITY)
     rc = portfolio_data.resolve_consensus
     md, gap = CONS["twoSourceMaxDiff"], CONS["staleGapSeconds"]
     scenarios = [
@@ -127,9 +130,17 @@ def build_consensus():
         ("字串時間戳視為沒有時間", {"cnyes": q(100.0, None, t), "yahoo": q(110.0, None, str(t))}, tw),
         ("不是物件的來源略過", {"twse": None, "cnyes": q(100.0, None, t), "yahoo": "bad"}, tw),
         ("優先序以外的來源依名稱排在後面", {"zeta": q(100.0), "alpha": q(100.1)}, tw),
-        ("單一來源直接採用", {"yahoo": q(55.5, 54.0, t)}, list(portfolio_data.US_PRIORITY)),
+        ("單一來源直接採用", {"yahoo": q(55.5, 54.0, t)}, us),
         ("負價與 0 不投票", {"twse": q(-5.0), "cnyes": q(0.0), "yahoo": q(50.0, None, t)}, tw),
-        ("美股兩源差距剛好 2% 視為一致", {"yahoo": q(100.0), "cnyes": q(98.0)}, list(portfolio_data.US_PRIORITY)),
+        ("美股兩源差距剛好 2% 視為一致", {"yahoo": q(100.0), "cnyes": q(98.0)}, us),
+        ("盤後時段排除停在舊收盤的純正規來源不標 conflict",
+         {"webull": q(92.0, 100.0, t, session="post"), "yahoo": q(92.1, 100.0, t - 5, session="post"),
+          "cnyes": q(100.0, 99.0, t - 1800)}, us),
+        ("夜盤 23H 三源共識取中位數並帶 overnight",
+         {"webull": q(50.2, 51.0, t, session="overnight"), "yahoo": q(50.0, 51.0, t - 10, session="overnight"),
+          "cnbc": q(50.1, 51.0, t - 20, session="overnight"), "cnyes": q(51.0, 50.5, t - 3600)}, us),
+        ("正規盤新報價不被較舊盤前標記排除",
+         {"webull": q(105.0, 100.0, t, session="regular"), "yahoo": q(100.0, 99.0, t - 600, session="pre")}, us),
     ]
     cases = [
         case(name, "resolveConsensus", [quotes, prio, CONS],
@@ -149,15 +160,28 @@ def build_consensus():
                                                                          copy.deepcopy(c))))
 
     us_cases = [
-        ("美股兩源一致換算台幣", q(123.45, 120, t, "Fake Corp"), q(123.5, 120, t, "Fake"), 31.234),
-        ("美股沒有匯率時台幣價為 null", q(123.45, 120, t, "Fake Corp"), None, None),
-        ("美股匯率為 0 視為沒有匯率", q(123.45, 120, t), None, 0),
-        ("美股只有鉅亨網", None, q(77.7, 70, t, "Only Cnyes"), 30.5),
-        ("美股只剩昨收也換算台幣", q(None, 50.0, t), q(None, 49.0, t), 32.1),
+        ("美股兩源一致換算台幣", q(123.45, 120, t, "Fake Corp"), q(123.5, 120, t, "Fake"), 31.234, None),
+        ("美股沒有匯率時台幣價為 null", q(123.45, 120, t, "Fake Corp"), None, None, None),
+        ("美股匯率為 0 視為沒有匯率", q(123.45, 120, t), None, 0, None),
+        ("美股只有鉅亨網", None, q(77.7, 70, t, "Only Cnyes"), 30.5, None),
+        ("美股只剩昨收也換算台幣", q(None, 50.0, t), q(None, 49.0, t), 32.1, None),
+        ("美股四源盤前共識優先採用並過濾舊鉅亨網",
+         q(95.1, 100.0, t - 3, "Fake ETF", "pre"), q(100.0, 99.0, t - 3600, "Fake"),
+         32.0, {"webull": q(95.2, 100.0, t, "Fake ETF WB", "pre"), "cnbc": q(95.0, 100.0, t - 5, "Fake ETF CNBC", "pre")}),
+        ("美股夜盤只有 Webull 即時價",
+         None, q(100.0, 99.0, t - 7200, "Fake"),
+         31.5, {"webull": q(98.5, 100.0, t, "Fake Night", "overnight"), "cnbc": None}),
     ]
-    for name, a, b, fx in us_cases:
-        cases.append(case(name, "usQuote", [a, b, fx, CONS],
-                          lambda a=a, b=b, fx=fx: portfolio_data._us_quote(copy.deepcopy(a), copy.deepcopy(b), fx)))
+    for name, a, b, fx, extra in us_cases:
+        if extra is None:
+            cases.append(case(name, "usQuote", [a, b, fx, CONS],
+                              lambda a=a, b=b, fx=fx: portfolio_data._us_quote(copy.deepcopy(a), copy.deepcopy(b), fx)))
+        else:
+            cases.append(case(name, "usQuote", [a, b, fx, CONS, extra],
+                              lambda a=a, b=b, fx=fx, extra=extra: portfolio_data._us_quote(
+                                  copy.deepcopy(a), copy.deepcopy(b), fx,
+                                  webull=copy.deepcopy(extra.get("webull")),
+                                  cnbc=copy.deepcopy(extra.get("cnbc")))))
     return cases
 
 
@@ -200,6 +224,18 @@ def build_prev_close():
             dict(tw_meta, previousClose=0, regularMarketTime=tw_now), tw_days, [100.0, 101.0, 102.0]),
         "沒有 regularMarketPrice 取最後一根": chart(
             dict(tw_meta, regularMarketTime=tw_now), tw_days, [100.0, 101.0, 102.5]),
+        "美股盤前 fulldayPrice 與分鐘 K 棒": chart(
+            {
+                "gmtoffset": -18000, "hasPrePostMarketData": True,
+                "regularMarketPrice": 100.0, "regularMarketTime": utc(2026, 11, 19, 21, 0),
+                "fulldayPrice": 98.5, "previousClose": 99.0, "shortName": "Fake US ETF",
+                "currentTradingPeriod": {
+                    "pre": {"start": utc(2026, 11, 20, 9, 0), "end": utc(2026, 11, 20, 14, 30)},
+                    "regular": {"start": utc(2026, 11, 20, 14, 30), "end": utc(2026, 11, 20, 21, 0)},
+                    "post": {"start": utc(2026, 11, 20, 21, 0), "end": utc(2026, 11, 21, 1, 0)},
+                },
+            },
+            [utc(2026, 11, 20, 12, 0), utc(2026, 11, 20, 13, 0)], [98.2, 98.5]),
         "空的 result": {},
     }
     cases = []
@@ -252,6 +288,41 @@ def build_prev_close():
     for ts, off in market_dates:
         cases.append(case("marketDate " + repr((ts, off)), "marketDate", [ts, off],
                           lambda ts=ts, off=off: portfolio_data._market_date(ts, off)))
+
+    # Yahoo v7 quote 解析
+    t_reg = utc(2026, 11, 19, 21, 0)
+    t_pre = utc(2026, 11, 20, 13, 0)
+    t_post = utc(2026, 11, 19, 23, 0)
+    t_ovr = utc(2026, 11, 20, 5, 0)
+    v7_items = [
+        ("正規盤", {"marketState": "REGULAR", "regularMarketPrice": 100.5, "regularMarketTime": t_reg,
+                    "regularMarketPreviousClose": 99.0, "shortName": "Fake US"}),
+        ("盤前", {"marketState": "PRE", "regularMarketPrice": 100.0, "regularMarketTime": t_reg,
+                  "preMarketPrice": 98.2, "preMarketTime": t_pre, "regularMarketPreviousClose": 99.0}),
+        ("盤後", {"marketState": "POST", "regularMarketPrice": 100.0, "regularMarketTime": t_reg,
+                  "postMarketPrice": 102.4, "postMarketTime": t_post}),
+        ("夜盤 23H", {"marketState": "OVERNIGHT", "regularMarketPrice": 100.0, "regularMarketTime": t_reg,
+                      "overnightMarketPrice": 101.3, "overnightMarketTime": t_ovr}),
+        ("夜盤 fallback fulldayPrice", {"marketState": "OVERNIGHT", "regularMarketPrice": 100.0,
+                                        "regularMarketTime": t_reg, "fulldayPrice": 101.8}),
+        ("休市選最新時間戳", {"marketState": "CLOSED", "regularMarketPrice": 100.0, "regularMarketTime": t_reg,
+                              "postMarketPrice": 101.5, "postMarketTime": t_post}),
+        ("空物件", {}),
+        ("非物件", None),
+    ]
+    for name, item in v7_items:
+        cases.append(case("v7 " + name, "parseYahooV7Quote", [item],
+                          lambda item=item: portfolio_data.parse_yahoo_v7_quote(item)))
+
+    # CNBC FX 解析
+    cnbc_fx_rows = [
+        ("CNBC 匯率合理", {"symbol": "TWD=", "last": "32.15", "last_time": "2026-11-20T08:10:00.000-0500"}),
+        ("CNBC 匯率超範圍", {"symbol": "TWD=", "last": "99.9", "last_time": "2026-11-20T08:10:00.000-0500"}),
+        ("CNBC 匯率空物件", {}),
+    ]
+    for name, row in cnbc_fx_rows:
+        cases.append(case(name, "fxInfoFromCnbc", [row, fx_cfg],
+                          lambda row=row: portfolio_data.fx_info_from_cnbc(row)))
     return cases
 
 
@@ -301,6 +372,62 @@ def build_quote_rows():
     cnyes_map = {"TWS:1111:STOCK": "1111.TW", "USS:FAKE:STOCK": "FAKE", "TWS:2222:STOCK": "2222.TWO"}
     cases.append(case("鉅亨網列解析", "matchCnyesRows", [cnyes_rows, cnyes_map],
                       lambda: portfolio_data.match_cnyes_rows(copy.deepcopy(cnyes_rows), cnyes_map)))
+
+    # ISO 時間字串解析（支援 +0000 / -0500 / Z / 毫秒，拒絕不合法日期與純日期）
+    for iso_text in [
+        "2026-12-10T13:02:33.486+0000",
+        "2026-12-10T08:02:24.506-0500",
+        "2026-12-10T21:00:00+08:00",
+        "2026-12-10T13:00:00Z",
+        "2026-12-09",
+        "2026-02-30T12:00:00Z",
+        "not-a-time",
+        None,
+    ]:
+        cases.append(case("parseIsoTs " + repr(iso_text), "parseIsoTs", [iso_text],
+                          lambda iso_text=iso_text: portfolio_data._parse_iso_ts(iso_text)))
+
+    # Webull 美股列解析（盤前 F、盤後 A、正規 T、夜盤 N/nightTradeSession、休市 D）
+    webull_rows = [
+        {"symbol": "FAKE", "name": "Fake ETF", "status": "F", "close": "100.00", "preClose": "99.00",
+         "pPrice": "98.50", "tradeTime": "2026-12-10T13:02:33.486+0000", "mkTradeTime": "2026-12-09T21:00:00.000+0000"},
+        {"symbol": "POST", "name": "Post Corp", "status": "A", "close": "50.00", "preClose": "49.50",
+         "pPrice": "51.25", "tradeTime": "2026-12-09T22:15:00.000+0000", "mkTradeTime": "2026-12-09T21:00:00.000+0000"},
+        {"symbol": "REG", "name": "Reg Corp", "status": "T", "close": "200.50", "preClose": "198.00",
+         "tradeTime": "2026-12-10T15:30:00.000+0000"},
+        {"symbol": "OVR", "name": "Overnight ETF", "status": "N", "nightTradeSession": 1, "close": "80.00",
+         "preClose": "79.00", "pPrice": "81.10", "tradeTime": "2026-12-10T04:05:00.000+0000",
+         "mkTradeTime": "2026-12-09T21:00:00.000+0000"},
+        {"symbol": "CLS", "name": "Closed Corp", "status": "D", "close": "30.00", "preClose": "29.00",
+         "pPrice": "30.40", "tradeTime": "2026-12-09T23:50:00.000+0000", "mkTradeTime": "2026-12-09T21:00:00.000+0000"},
+        {"symbol": "IGNORED", "close": "10.00"},
+        None,
+    ]
+    cases.append(case("Webull 23H 與盤前盤後列解析", "matchWebullRows",
+                      [webull_rows, ["FAKE", "POST", "REG", "OVR", "CLS"]],
+                      lambda: portfolio_data.match_webull_rows(copy.deepcopy(webull_rows),
+                                                               ["FAKE", "POST", "REG", "OVR", "CLS"])))
+
+    # CNBC 美股列解析（盤前 PRE_MKT、盤後 POST_MKT、正規 REG_MKT、夜盤 OVR_MKT）
+    cnbc_rows = [
+        {"symbol": "FAKE", "name": "Fake ETF", "curmktstatus": "PRE_MKT", "last": "100.00",
+         "previous_day_closing": "99.00", "last_time": "2026-12-09",
+         "ExtendedMktQuote": {"type": "PRE_MKT", "last": "98.60", "last_time": "2026-12-10T08:02:24.506-0500"}},
+        {"symbol": "REG", "name": "Reg Corp", "curmktstatus": "REG_MKT", "last": "200.40",
+         "previous_day_closing": "198.00", "last_time": "2026-12-10T10:30:00.000-0500",
+         "ExtendedMktQuote": {"type": "PRE_MKT", "last": "199.00"}},
+        {"symbol": "POST", "shortName": "Post Co", "curmktstatus": "POST_MKT", "last": "50.00",
+         "previous_day_closing": "49.00",
+         "ExtendedMktQuote": {"type": "POST_MKT", "last": "51.10", "last_time": "2026-12-09T17:15:00.000-0500"}},
+        {"symbol": "OVR", "shortName": "Ovr Co", "curmktstatus": "OVR_MKT", "last": "80.00",
+         "ExtendedMktQuote": {"type": "OVERNIGHT", "last": "81.20", "last_time": "2026-12-09T23:05:00.000-0500"}},
+        {"symbol": "SKIP", "last": "1.00"},
+        "bad",
+    ]
+    cases.append(case("CNBC 盤前盤後與正規盤列解析", "matchCnbcQuotes",
+                      [cnbc_rows, ["FAKE", "REG", "POST", "OVR"]],
+                      lambda: portfolio_data.match_cnbc_quotes(copy.deepcopy(cnbc_rows),
+                                                               ["FAKE", "REG", "POST", "OVR"])))
     return cases
 
 

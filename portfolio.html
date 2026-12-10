@@ -143,6 +143,9 @@
         .tag.stale { background: #f1f5f9; color: #475569; }
         .tag.snap { background: #ede9fe; color: #6d28d9; }
         .tag.missing { background: #fee2e2; color: #b91c1c; }
+        .tag.ext-pre { background: #e0f2fe; color: #0369a1; }
+        .tag.ext-post { background: #fef3c7; color: #92400e; }
+        .tag.ext-ovr { background: #eef2ff; color: #4338ca; }
         .form-msg { font-size: 13px; margin-top: 6px; min-height: 18px; }
         .form-msg.ok { color: #15803d; }
         .form-msg.error { color: #b91c1c; }
@@ -1001,9 +1004,9 @@ function updateStampText() {
             text += "｜即時更新中…";
         } else if (liveState.status === "ok" || liveState.status === "partial") {
             text += "｜即時更新：成功 " + liveState.ok + "/" + liveState.total + " 檔，" + taipeiTimeStr(liveState.at, false);
-            if (liveState.cnyesOnly) text += "（未設定代理，僅鉅亨網）";
+            if (liveState.cnyesOnly) text += "（未設定代理，直連 Webull / CNBC / 鉅亨網）";
         } else if (liveState.status === "failed") {
-            text += WORKER_BASE_URL ? "｜即時更新失敗，沿用快照" : "｜未設定即時報價代理，顯示快照";
+            text += "｜即時更新失敗，沿用快照";
         }
         stamp.textContent = text;
         stamp.className = "sub stamp " + C.freshnessLevel(minutes, CFG.freshness);
@@ -1037,13 +1040,36 @@ function proxied(url) {
 const YAHOO_HOSTS = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
 const TWSE_BATCH = 20;   // TWSE 一次查詢的頻道數上限
 const YAHOO_POOL = 6;    // Yahoo 同時請求數
+const WEBULL_ID_CACHE_KEY = "webull_ticker_ids_v1";
+const CNBC_QUOTES_URL = "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol";
+const WEBULL_SEARCH_URL = "https://quotes-gw.webullfintech.com/api/search/pc/tickers";
+const WEBULL_REALTIME_URL = "https://quotes-gw.webullfintech.com/api/bgw/quote/realtime";
 
-async function fetchYahooChart(symbol, range) {
+function readWebullIdCache() {
+    try {
+        const raw = localStorage.getItem(WEBULL_ID_CACHE_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+    } catch (e) {
+        return {};
+    }
+}
+
+function writeWebullIdCache(map) {
+    try { localStorage.setItem(WEBULL_ID_CACHE_KEY, JSON.stringify(map)); } catch (e) {}
+}
+
+let webullIdMemCache = readWebullIdCache();
+
+async function fetchYahooChart(symbol, range, opts) {
+    opts = opts || {};
+    const interval = opts.interval || "1d";
+    const qs = "?range=" + encodeURIComponent(range) + "&interval=" + encodeURIComponent(interval)
+        + (opts.includePrePost ? "&includePrePost=true" : "");
     let lastError = null;
     for (const host of YAHOO_HOSTS) {
         try {
-            const url = "https://" + host + "/v8/finance/chart/" + encodeURIComponent(symbol)
-                + "?range=" + range + "&interval=1d";
+            const url = "https://" + host + "/v8/finance/chart/" + encodeURIComponent(symbol) + qs;
             const j = await fetchJson(proxied(url), TIMEOUTS.live);
             const result = j && j.chart && j.chart.result && j.chart.result[0];
             if (result) return result;
@@ -1073,10 +1099,32 @@ async function mapPool(items, limit, fn) {
     return results;
 }
 
-async function fetchLiveFx() {
-    const info = C.fxInfoFromYahoo(await fetchYahooChart("TWD=X", "5d"), CFG.fx);
-    if (!info) throw new Error("Yahoo 匯率不在合理範圍");
+function cnbcExtractRows(j) {
+    const raw = j && j.FormattedQuoteResult && j.FormattedQuoteResult.FormattedQuote;
+    if (Array.isArray(raw)) return raw;
+    if (raw && typeof raw === "object") return [raw];
+    return [];
+}
+
+async function fetchLiveFxCnbc() {
+    // CNBC 原生開放 CORS（*），瀏覽器不經過代理即可取得即時 USD/TWD 匯率
+    const url = CNBC_QUOTES_URL + "?symbols=TWD%3D&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1";
+    const rows = cnbcExtractRows(await fetchJson(url, TIMEOUTS.live, {cache: "no-store"}));
+    const info = rows.length ? C.fxInfoFromCnbc(rows[0], CFG.fx) : null;
+    if (!info) throw new Error("CNBC 匯率不在合理範圍");
     return info;
+}
+
+async function fetchLiveFx() {
+    if (WORKER_BASE_URL) {
+        try {
+            const info = C.fxInfoFromYahoo(await fetchYahooChart("TWD=X", "5d"), CFG.fx);
+            if (info) return info;
+        } catch (e) {
+            console.warn("Yahoo 匯率失敗，改用 CNBC 匯率", e);
+        }
+    }
+    return fetchLiveFxCnbc();
 }
 
 async function fetchCnyesBatch(tickers) {
@@ -1087,6 +1135,44 @@ async function fetchCnyesBatch(tickers) {
     const url = "https://ws.api.cnyes.com/ws/api/v1/quote/quotes/" + symbols.join(",");
     const j = await fetchJson(url, TIMEOUTS.live, {cache: "no-store"});
     return C.matchCnyesRows((j && j.data) || [], map);
+}
+
+async function fetchCnbcBatch(usTickers) {
+    if (!usTickers.length) return {};
+    // CNBC API 原生開放 CORS（*），一次批次取得美股正規盤、盤前與盤後即時價
+    const url = CNBC_QUOTES_URL + "?symbols=" + encodeURIComponent(usTickers.join("|"))
+        + "&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1";
+    const j = await fetchJson(url, TIMEOUTS.live, {cache: "no-store"});
+    return C.matchCnbcQuotes(cnbcExtractRows(j), usTickers);
+}
+
+async function fetchWebullBatch(usTickers) {
+    if (!usTickers.length) return {};
+    // Webull API 原生開放 CORS（*），支援全市場綜合行情與 24H 夜盤；tickerId 快取於 localStorage
+    const need = usTickers.filter(t => !webullIdMemCache[t]);
+    if (need.length) {
+        const settled = await mapPool(need, YAHOO_POOL, async sym => {
+            const url = WEBULL_SEARCH_URL + "?keyword=" + encodeURIComponent(sym) + "&pageIndex=1&pageSize=5";
+            const j = await fetchJson(url, TIMEOUTS.live, {cache: "no-store"});
+            const rows = (j && Array.isArray(j.data)) ? j.data : [];
+            const hit = rows.find(it => it && C.normTicker(it.symbol) === sym
+                && String(it.regionCode || "").toUpperCase() === "US" && C.toInt(it.tickerId));
+            return hit ? C.toInt(hit.tickerId) : null;
+        });
+        let changed = false;
+        settled.forEach((s, i) => {
+            if (s.status === "fulfilled" && s.value) {
+                webullIdMemCache[need[i]] = s.value;
+                changed = true;
+            }
+        });
+        if (changed) writeWebullIdCache(webullIdMemCache);
+    }
+    const ids = usTickers.map(t => webullIdMemCache[t]).filter(Boolean);
+    if (!ids.length) return {};
+    const url = WEBULL_REALTIME_URL + "?ids=" + ids.join(",") + "&includeSecu=1&delay=0&more=1";
+    const rows = await fetchJson(url, TIMEOUTS.live, {cache: "no-store"});
+    return C.matchWebullRows(Array.isArray(rows) ? rows : [], usTickers);
 }
 
 async function fetchTwseBatches(tickers) {
@@ -1110,8 +1196,12 @@ async function fetchTwseBatches(tickers) {
 }
 
 async function fetchYahooQuotes(tickers) {
-    const settled = await mapPool(tickers, YAHOO_POOL,
-        async t => C.yahooQuoteFromChart(await fetchYahooChart(t, "5d")));
+    const settled = await mapPool(tickers, YAHOO_POOL, async t => {
+        if (!C.isTaiwanTicker(t)) {
+            return C.yahooQuoteFromChart(await fetchYahooChart(t, "1d", {interval: "5m", includePrePost: true}));
+        }
+        return C.yahooQuoteFromChart(await fetchYahooChart(t, "5d"));
+    });
     const out = {};
     let failed = 0;
     settled.forEach((s, i) => {
@@ -1125,18 +1215,29 @@ async function fetchYahooQuotes(tickers) {
 
 async function fetchLiveQuotes(tickers) {
     const useProxy = Boolean(WORKER_BASE_URL);
+    const twTickers = tickers.filter(t => C.isTaiwanTicker(t));
+    const usTickers = tickers.filter(t => !C.isTaiwanTicker(t));
     const settled = await Promise.allSettled([
-        useProxy ? fetchLiveFx() : Promise.resolve(null),
+        fetchLiveFx(),
         fetchCnyesBatch(tickers),
-        useProxy ? fetchTwseBatches(tickers.filter(t => C.isTaiwanTicker(t))) : Promise.resolve({}),
+        useProxy ? fetchTwseBatches(twTickers) : Promise.resolve({}),
         useProxy ? fetchYahooQuotes(tickers) : Promise.resolve({}),
+        fetchWebullBatch(usTickers),
+        fetchCnbcBatch(usTickers),
     ]);
-    const labels = ["匯率", "鉅亨網", "TWSE", "Yahoo"];
+    const labels = ["匯率", "鉅亨網", "TWSE", "Yahoo", "Webull", "CNBC"];
     settled.forEach((s, i) => {
         if (s.status === "rejected") console.warn(labels[i] + " 即時報價失敗", s.reason);
     });
     const val = (s, fallback) => (s.status === "fulfilled" && s.value ? s.value : fallback);
-    return {fx: val(settled[0], null), cnyes: val(settled[1], {}), twse: val(settled[2], {}), yahoo: val(settled[3], {})};
+    return {
+        fx: val(settled[0], null),
+        cnyes: val(settled[1], {}),
+        twse: val(settled[2], {}),
+        yahoo: val(settled[3], {}),
+        webull: val(settled[4], {}),
+        cnbc: val(settled[5], {}),
+    };
 }
 
 // 報價來源看 ticker 本身（.TW/.TWO 才走台股來源），不看分類用的 isTaiwan
@@ -1145,7 +1246,10 @@ function liveQuoteFor(ticker, live, fxRate) {
     if (C.isTaiwanTicker(ticker)) {
         return C.twQuote(live.twse[ticker], live.cnyes[ticker], live.yahoo[ticker], CFG.consensus);
     }
-    return C.usQuote(live.yahoo[ticker], live.cnyes[ticker], fxRate, CFG.consensus);
+    return C.usQuote(live.yahoo[ticker], live.cnyes[ticker], fxRate, CFG.consensus, {
+        webull: live.webull[ticker],
+        cnbc: live.cnbc[ticker],
+    });
 }
 
 // 即時報價取代快照價；即時只有昨收、快照卻有成交價時保留快照。取不到即時價的持股標 live=false（頁面標「快照」）。
@@ -1164,6 +1268,7 @@ function applyLiveQuote(p, q, fxRate) {
             stale: Boolean(q.stale),
             sources: q.sources || {},
             asOf: q.asOf,
+            session: q.session || null,
             live: true,
         });
     } else {
@@ -1220,7 +1325,10 @@ async function refreshLivePortfolio() {
         const isTw = C.isTaiwanTicker(t);
         const price = isTw ? q.price : q.priceUsd;
         const date = C.exchangeDateStr(q.asOf, isTw);
-        if (!q.stale && price != null && date) liveCloses[t] = {price: C.round(price, 2), date};
+        // 夜盤 23H 流動性較薄且跨美東日界，不覆寫五線譜回歸日收盤點，避免通道偏移
+        if (!q.stale && q.session !== "overnight" && price != null && date) {
+            liveCloses[t] = {price: C.round(price, 2), date};
+        }
     });
     updateLiveHistoryPoint(summary, quotes, fxRate);
     Object.keys(lohasBase).forEach(t => { lohasCache[t] = expandCompactLohas(lohasBase[t], liveCloses[t]); });
@@ -1308,9 +1416,22 @@ function expandCompactLohas(bundle, live) {
 }
 
 // ---------- 持股表 ----------
+const SESSION_BADGE = {
+    pre: {cls: "ext-pre", text: "盤前", desc: "美股盤前即時報價（04:00–09:30 ET）"},
+    post: {cls: "ext-post", text: "盤後", desc: "美股盤後即時報價（16:00–20:00 ET）"},
+    overnight: {cls: "ext-ovr", text: "夜盤 23H", desc: "美股 23H 夜盤即時報價（21:00–03:55 ET）"},
+};
+
 function quoteTags(p) {
     if (p.isCash) return "";
     const tags = [];
+    const sess = p.session && SESSION_BADGE[p.session];
+    if (sess && !p.stale) {
+        const meta = [sess.desc];
+        if (p.source) meta.push("來源：" + p.source);
+        if (p.asOf) meta.push("時間：" + fmtTaipeiDateTime(p.asOf));
+        tags.push(`<span class="tag ${sess.cls}" title="${esc(meta.join("｜"))}">${sess.text}</span>`);
+    }
     if (p.conflict) {
         const unit = C.isTaiwanTicker(p.ticker) ? "NT$" : "US$";
         const sources = p.sources || {};
@@ -1341,7 +1462,7 @@ function renderPortfolio(data) {
         if (fx.isFallback) {
             fxBreakdownEl.innerHTML = `<div class="warn">匯率暫缺，暫以 ${esc(Number(fx.value).toFixed(3))} 估算</div>`;
         } else if (fx.value) {
-            const srcName = {yahoo: "Yahoo Finance", google: "Google Finance"}[fx.source] || fx.source || "—";
+            const srcName = {yahoo: "Yahoo Finance", google: "Google Finance", cnbc: "CNBC"}[fx.source] || fx.source || "—";
             fxBreakdownEl.innerHTML = `
                 <div><span class="k">來源：</span><span class="v">${esc(srcName)}</span></div>
                 <div><span class="k">時間：</span><span class="v">${esc(fmtTaipeiDateTime(fx.asOf))}</span></div>`;

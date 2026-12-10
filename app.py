@@ -458,6 +458,7 @@ def build_portfolio(holdings):
                 "stale": bool(quote.get("stale")),
                 "sources": quote.get("sources") or {},
                 "asOf": quote.get("asOf"),
+                "session": quote.get("session"),
             }
         )
 
